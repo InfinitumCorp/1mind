@@ -107,7 +107,7 @@ $("#theme").onclick = () => {
 
 document.addEventListener("keydown", (e) => {
   if (/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName)) return;
-  const map = { 1: "overview", 2: "products", 3: "pipeline", 4: "redteam", 5: "conjure", 6: "jobs", 7: "audit" };
+  const map = { 1: "overview", 2: "products", 3: "pipeline", 4: "redteam", 5: "conjure", 6: "openclaw", 7: "jobs", 8: "audit" };
   if (map[e.key]) location.hash = map[e.key];
   if (e.key === "Escape") closeDrawer();
 });
@@ -413,7 +413,7 @@ async function openRepo(name) {
     <dt>Visibility</dt><dd>${esc(r?.visibility)}</dd>
     <dt>Branch</dt><dd class="mono">${esc(r?.defaultBranch)} ${d.protected ? chip("protected", "st-ok") : chip("unprotected", "sev low")}</dd>
     <dt>Workspace</dt><dd class="mono" style="font-size:11px">${r?.local.pulled ? esc(r.local.path) : "not pulled"}</dd>
-    <dt>Last build</dt><dd>${stChip(r?.build?.status)} <span class="mono faint">${r?.build ? `${ago(r.build.at)} ago · ${esc(r.build.toolchain)} ${r.build.head ? "@" + esc(r.build.head) : ""}` : ""}</span>${r?.build?.error ? `<div class="mono" style="color:var(--crit);font-size:11px;margin-top:4px">${esc(r.build.error)}</div>` : ""}</dd>
+    <dt>Last build</dt><dd>${stChip(r?.build?.status)} <span class="mono faint">${r?.build ? `${ago(r.build.at)} ago · ${esc(r.build.toolchain)} ${r.build.head ? "@" + esc(r.build.head) : ""}` : ""}</span>${r?.build?.error ? `<div class="mono" style="color:var(--crit);font-size:11px;margin-top:4px">${esc(r.build.error)}</div>` : ""}${r?.build?.note ? `<div class="mono faint" style="font-size:11px;margin-top:4px">${esc(r.build.note)}</div>` : ""}${(r?.build?.components || []).map((c) => `<div class="mono" style="font-size:11px;margin-top:4px">${stChip(c.status)} ${esc(c.path)} · ${esc(c.toolchain)}${(c.packages || []).filter((p) => p.status !== "ok").map((p) => ` · ${esc(p.path)} ${esc(p.status)}`).join("")}</div>`).join("")}${(r?.build?.warnings || []).map((w) => `<div class="mono" style="color:var(--med);font-size:11px;margin-top:4px">⚠ ${esc(w)}</div>`).join("")}</dd>
   </dl></section>
   <section><h3>Security alerts (GitHub)</h3><dl class="kv"><dt>Dependabot</dt><dd>${alertCell(d.alerts.dependabot)}</dd><dt>Secret scanning</dt><dd>${alertCell(d.alerts.secretScanning)}</dd><dt>Code scanning</dt><dd>${alertCell(d.alerts.codeScanning)}</dd><dt>1MIND findings</dt><dd>${fs.length ? fs.map((f) => sevChip(f.severity)).join(" ") : "0"}</dd></dl></section>
   <section><h3>CI runs</h3>${d.runs.length ? `<table><tbody>${d.runs.map((x) => `<tr><td>${stChip(x.conclusion || x.status)}</td><td><a href="${esc(x.url)}" target="_blank" rel="noopener">${esc(x.name)}</a></td><td class="mono dim">${esc(x.branch)}</td><td class="mono faint">${ago(x.date)}</td></tr>`).join("")}</tbody></table>` : `<div class="faint mono">no workflow runs</div>`}</section>
@@ -443,7 +443,7 @@ function viewPipeline() {
     <button class="btn ghost" data-fleet="build">Build all pulled</button>
     <span class="mono faint" style="font-size:11px;margin-left:8px">Repos clone into workspace/repos. Builds run each product's own toolchain (pnpm / npm / yarn / python / gradle).</span>
   </div></div>
-  <div class="panel" style="margin-top:12px"><header>Build matrix · ${ov.repos.length} products<span class="r">${["ok", "failed", "skipped"].map((s) => chip(`${s} ${ov.repos.filter((r) => r.build?.status === s).length}`, `st-${s}`)).join("")}</span></header>
+  <div class="panel" style="margin-top:12px"><header>Build matrix · ${ov.repos.length} products<span class="r">${["ok", "partial", "failed", "skipped"].map((s) => chip(`${s} ${ov.repos.filter((r) => r.build?.status === s).length}`, `st-${s}`)).join("")}</span></header>
     <div class="body"><div class="tiles">
     ${ov.repos.map((r) => {
       const st = running.has(r.name) ? "running" : r.build?.status || (r.local.pulled ? "pulled" : "remote");
@@ -534,10 +534,36 @@ function mod(id, title, desc, opts, disabled) {
 
 /* ---------- conjure ---------- */
 
+// @scalvs / @scalus: the SCALVS agent (on OpenClaw). @conjure: a Conjure prediction-model forecast.
+// "@openclaw" is not a trigger; @conjure wins when the text has both.
+const ASSIST_SCALVS = /(^|[^\w@＠./])[@＠]scal(?:vs|us)(?![\w-]|\.[a-z])/i;
+const ASSIST_CONJURE = /(^|[^\w@./])@conjure(?![\w-]|\.[a-z])/i;
+async function assist(kind, text) {
+  const out = $("#assist-out");
+  const show = (t) => { if (out) { out.hidden = false; out.textContent = t; } };
+  show(kind === "scalvs" ? "SCALVS is working…" : "Conjure is starting a forecast…");
+  try {
+    if (kind === "scalvs") {
+      const r = await api("/api/scalvs", { method: "POST", body: { text } });
+      return show(r.mention ? `SCALVS · ${r.agent}\n\n${r.text}` : "Write a task after @scalvs.");
+    }
+    let r = await api("/api/predict", { method: "POST", body: { text } });
+    if (!r.mention) return show("Write a question after @conjure.");
+    show(r.text);
+    for (let i = 0; r.ticket && i < 200 && !["done", "failed", "cancelled"].includes(r.prediction && r.prediction.status); i++) {
+      await new Promise((ok) => setTimeout(ok, 2000));
+      r = { ...r, ...(await api(`/api/predict/${r.ticket}`)) };
+      show(r.text);
+    }
+  } catch (e) {
+    show(e.message || String(e));
+  }
+}
+
 async function viewConjure() {
   const c = await api("/api/conjure");
   const running = state.ov.jobs.find((j) => j.kind.startsWith("conjure") && j.status === "running");
-  const previewBase = `http://127.0.0.1:${c.previewPort}`;
+  const previewBase = c.previewBase || `http://127.0.0.1:${c.previewPort}`;
   main.innerHTML = `
   <h1 class="view">Conjure</h1>
   <div class="view-sub up">Intent in, verified deliverable out · built into 1MIND · ${c.live ? "live Claude" : "offline mock provider (set ANTHROPIC_API_KEY in .env)"}</div>
@@ -547,6 +573,8 @@ async function viewConjure() {
     <label class="chk" style="align-items:center"><input type="checkbox" id="mock" ${c.live ? "" : "checked disabled"}> Offline mock</label>
     ${running ? `<a class="btn ghost sm" href="#jobs" id="watch" style="display:inline-flex;align-items:center;text-decoration:none">Watching: ${esc(running.title)}</a>` : ""}
     <span class="mono faint" style="font-size:11px">PLAN → FORGE → VERIFY → REPAIR → DELIVER</span></div>
+    <div class="mono faint" style="font-size:11px">@scalvs or @scalus &lt;task&gt; asks the SCALVS agent · @conjure &lt;question&gt; runs a Conjure forecast</div>
+    <div id="assist-out" class="mono" style="white-space:pre-wrap;font-size:12px" hidden></div>
   </div></div>
   <div class="panel" style="margin-top:12px"><header>Deliverables · ${c.deliverables.length}</header><div class="body flush scroll">
   <table><thead><tr><th>Name</th><th>Intent</th><th>Verified</th><th>Files</th><th>Cost</th><th>Updated</th><th></th></tr></thead><tbody>
@@ -558,6 +586,8 @@ async function viewConjure() {
   $("#go").onclick = async () => {
     const intent = $("#intent").value.trim();
     if (!intent) return toast("Describe what to build", true);
+    const mention = ASSIST_SCALVS.test(intent) && !ASSIST_CONJURE.test(intent) ? "scalvs" : ASSIST_CONJURE.test(intent) ? "conjure" : null;
+    if (mention) return assist(mention, intent);
     const j = await startJob("/api/conjure", { intent, mock: mock() }, "Conjure");
     if (j?.id) { state.jobSel = j.id; location.hash = "jobs"; }
   };
@@ -567,6 +597,117 @@ async function viewConjure() {
     const j = await startJob("/api/conjure/refine", { dir: b.dataset.refine, change, mock: mock() }, "Refine");
     if (j?.id) { state.jobSel = j.id; location.hash = "jobs"; }
   }));
+}
+
+/* ---------- OpenClaw ---------- */
+
+// Transcript and draft live here so the 2.5 s poll can re-render without losing them.
+state.oc = { agent: "openclaw/default", thread: null, msgs: [], draft: "", busy: false };
+const newThread = () => "t" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+
+async function viewOpenclaw() {
+  const o = await api("/api/openclaw");
+  if (o.error) {
+    main.innerHTML = `<h1 class="view">OpenClaw</h1><div class="banner"><b>CONFIG</b><span>${esc(o.error)}</span></div>`;
+    return;
+  }
+  const oc = state.oc;
+  if (!oc.thread) oc.thread = newThread();
+  const s = o.settings;
+  const managed = s.mode === "managed";
+  const g = o.gateway;
+  const up = o.health.live;
+  const ready = o.health.ready;
+  const agentOpts = [...new Set(["openclaw/default", ...o.agents])];
+  if (!agentOpts.includes(oc.agent)) oc.agent = "openclaw/default";
+  const gwState = up ? (o.health.ready ? chip("ready", "st-ok") : chip("starting", "st-running")) : g.running ? chip("starting", "st-running") : chip("stopped", "st-skipped");
+  const msgs = oc.msgs.length
+    ? oc.msgs.map((m) => `<div class="oc-msg ${m.role}"><div class="who mono">${m.role === "user" ? "OPERATOR" : m.role === "error" ? "ERROR" : esc(m.model || "OPENCLAW")} · ${esc(m.at.slice(11, 19))}</div><div class="txt">${esc(m.text)}</div></div>`).join("")
+    : `<div class="empty">${ready ? "GATEWAY READY · SEND AN INSTRUCTION" : up || g.running ? "GATEWAY STARTING · THIS TAKES ABOUT A MINUTE" : "START THE GATEWAY TO TALK TO OPENCLAW"}</div>`;
+  main.innerHTML = `
+  <h1 class="view">OpenClaw</h1>
+  <div class="view-sub up">Agent gateway built into 1MIND · ${managed ? "managed by 1MIND, loopback only" : "external gateway on a private address"} · ${o.live ? "Claude key present" : "no ANTHROPIC_API_KEY: the agent cannot answer until one is set in .env"}</div>
+  <div class="grid g-main" style="grid-template-columns:minmax(0,1fr) minmax(0,1.7fr)">
+    <div style="display:grid;gap:12px;align-content:start">
+      <div class="panel"><header>Gateway<span class="r">${gwState}</span></header><div class="body">
+        <dl class="oc-kv">
+          <dt>Endpoint</dt><dd class="mono">${esc(s.url)}</dd>
+          <dt>Runtime</dt><dd class="mono">${managed ? (o.installed ? "openclaw " + esc(o.installed) : "not installed") : "external"}${managed && o.installed && o.installed !== s.version ? " " + chip("pinned " + s.version, "sev medium") : ""}</dd>
+          <dt>Model</dt><dd class="mono">${esc(s.model)}</dd>
+          <dt>Process</dt><dd class="mono">${g.running ? "pid " + esc(g.pid) + " · up " + ago(g.startedAt) : g.exitedAt ? "exited " + esc(g.exitCode) + " · " + ago(g.exitedAt) + " ago" : "—"}</dd>
+          <dt>Health</dt><dd class="mono">healthz ${esc(o.health.liveStatus ?? "—")} · readyz ${esc(o.health.readyStatus ?? "—")}</dd>
+          <dt>Agents</dt><dd class="mono">${o.agents.length ? o.agents.map(esc).join(", ") : o.agentsError ? `<span style="color:var(--crit)">${esc(o.agentsError)}</span>` : "—"}</dd>
+        </dl>
+        ${managed ? `<div class="row" style="margin-top:12px">
+          ${!o.installed ? `<button class="btn" id="oc-install" ${o.installing ? "disabled" : ""}>${o.installing ? "Installing…" : "Install OpenClaw " + esc(s.version)}</button>` : ""}
+          ${o.installed && !g.running ? `<button class="btn" id="oc-start">Start gateway</button>` : ""}
+          ${g.running ? `<button class="btn danger sm" id="oc-stop">Stop gateway</button>` : ""}
+          <button class="btn ghost sm" id="oc-refresh">Refresh</button>
+        </div>` : ""}
+      </div></div>
+      <div class="panel"><header>Gateway log</header><div class="body flush scroll" style="max-height:38vh"><pre class="oc-log" id="oc-log">…</pre></div></div>
+    </div>
+    <div class="panel oc-chat"><header>Operator console<span class="r">
+      <select class="f sm" id="oc-agent">${agentOpts.map((a) => `<option ${a === oc.agent ? "selected" : ""}>${esc(a)}</option>`).join("")}</select>
+      <button class="btn ghost sm" id="oc-new" title="Start a new OpenClaw session">New thread</button></span></header>
+      <div class="body oc-msgs" id="oc-msgs">${msgs}${oc.busy ? `<div class="oc-msg assistant"><div class="who mono">OPENCLAW</div><div class="txt faint">working…</div></div>` : ""}</div>
+      <div class="body" style="border-top:1px solid var(--line);display:grid;gap:8px">
+        <textarea class="f" id="oc-input" rows="3" maxlength="20000" placeholder="Instruction for the agent · Ctrl+Enter to send" ${ready && !oc.busy ? "" : "disabled"}>${esc(oc.draft)}</textarea>
+        <div class="row"><button class="btn" id="oc-send" ${ready && !oc.busy ? "" : "disabled"}>Send</button><span class="mono faint" style="font-size:11px">thread ${esc(oc.thread)} · each turn is audited (agent and length, not content)</span></div>
+      </div>
+    </div>
+  </div>`;
+  const box = $("#oc-msgs");
+  box.scrollTop = box.scrollHeight;
+  // The gateway takes a minute or more to boot; keep checking until it is ready (not while someone types).
+  clearTimeout(state.ocTimer);
+  if (managed && g.running && !o.health.ready) {
+    const tick = () => {
+      if (state.view !== "openclaw") return;
+      if (document.activeElement?.matches("input,textarea,select")) state.ocTimer = setTimeout(tick, 5000);
+      else viewOpenclaw();
+    };
+    state.ocTimer = setTimeout(tick, 5000);
+  }
+  api("/api/openclaw/logs")
+    .then((lines) => {
+      const el = $("#oc-log");
+      if (!el) return;
+      el.textContent = lines.map((x) => x.t.slice(11, 19) + "  " + x.l).join("\n") || "no gateway output yet";
+      el.parentElement.scrollTop = el.parentElement.scrollHeight;
+    })
+    .catch(() => {});
+  const gw = async (op) => {
+    await act(() => api(`/api/openclaw/gateway/${op}`, { method: "POST", body: {} }), op === "start" ? "Gateway starting" : "Gateway stopped");
+    setTimeout(() => state.view === "openclaw" && viewOpenclaw(), op === "start" ? 3000 : 600);
+  };
+  if ($("#oc-install")) $("#oc-install").onclick = async () => { await startJob("/api/openclaw/install", {}, "OpenClaw install"); viewOpenclaw(); };
+  if ($("#oc-start")) $("#oc-start").onclick = () => gw("start");
+  if ($("#oc-stop")) $("#oc-stop").onclick = () => gw("stop");
+  if ($("#oc-refresh")) $("#oc-refresh").onclick = () => viewOpenclaw();
+  $("#oc-agent").onchange = (e) => (oc.agent = e.target.value);
+  $("#oc-new").onclick = () => { oc.thread = newThread(); oc.msgs = []; viewOpenclaw(); };
+  const input = $("#oc-input");
+  input.oninput = () => (oc.draft = input.value);
+  const send = async () => {
+    const message = input.value.trim();
+    if (!message || oc.busy) return;
+    oc.msgs.push({ role: "user", text: message, at: new Date().toISOString() });
+    oc.draft = "";
+    oc.busy = true;
+    viewOpenclaw();
+    try {
+      const r = await api("/api/openclaw/chat", { method: "POST", body: { agent: oc.agent, message, thread: oc.thread } });
+      oc.msgs.push({ role: "assistant", text: r.reply, model: r.model, at: new Date().toISOString() });
+    } catch (e) {
+      oc.msgs.push({ role: "error", text: e.message, at: new Date().toISOString() });
+    } finally {
+      oc.busy = false;
+      if (state.view === "openclaw") viewOpenclaw();
+    }
+  };
+  $("#oc-send").onclick = send;
+  input.onkeydown = (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) send(); };
 }
 
 /* ---------- jobs ---------- */
@@ -641,7 +782,7 @@ async function viewAudit() {
 
 /* ---------- router / refresh ---------- */
 
-const VIEWS = { overview: viewOverview, products: viewProducts, pipeline: viewPipeline, redteam: viewRedteam, conjure: viewConjure, jobs: viewJobs, audit: viewAudit };
+const VIEWS = { overview: viewOverview, products: viewProducts, pipeline: viewPipeline, redteam: viewRedteam, conjure: viewConjure, openclaw: viewOpenclaw, jobs: viewJobs, audit: viewAudit };
 
 async function refresh() {
   state.ov = await api("/api/overview");
@@ -680,10 +821,19 @@ setInterval(async () => {
   }
   const sig = state.ov.jobs.map((j) => j.id + j.status).join();
   if (state.view === "jobs") return paintJob().then(() => sig !== lastSig && viewJobs()).finally(() => (lastSig = sig));
-  if (sig !== lastSig && ["pipeline", "products", "conjure"].includes(state.view) && !document.activeElement?.matches("input,textarea,select")) render();
+  if (sig !== lastSig && ["pipeline", "products", "conjure", "openclaw"].includes(state.view) && !document.activeElement?.matches("input,textarea,select")) render();
   if (sig !== lastSig) state.findings = (await api("/api/redteam")).findings;
   lastSig = sig;
 }, 2500);
+
+// The Cumulus://ID account bar (/cumulus-bar.js): show who is signed in to this server session.
+// Module scripts run after deferred ones, so window.CumulusBar is already there.
+api("/api/me")
+  .then((me) => {
+    window.CumulusBar?.setProfile({ name: me.name, username: me.username, email: me.email });
+    $("[data-cumulus-bar]")?.classList.add("ready");
+  })
+  .catch(() => {});
 
 (async () => {
   main.innerHTML = `<div class="empty">ESTABLISHING LINK…</div>`;

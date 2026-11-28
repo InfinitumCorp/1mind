@@ -2,10 +2,13 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<link rel="icon" type="image/svg+xml" href="favicon.svg">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>1MIND</title>
 <link rel="stylesheet" href="/app.css">
 <script src="/theme.js"></script>
+<link rel="stylesheet" href="/i18n/i18n.css">
+<script type="module" src="/i18n/start.js"></script>
 </head>
 <body>
 <div class="classbar">INFINITUM CORPORATION // INTERNAL // RESTRICTED</div>
@@ -18,7 +21,7 @@
   <span class="stat-pill hide-sm" id="clock">—</span>
   <button class="iconbtn" id="geo-toggle" type="button" aria-pressed="false" title="Geo routing is off. Policy, logs, and scans stay unchanged.">GEO OFF</button>
   <button class="iconbtn" id="theme">◐ THEME</button>
-  <a class="iconbtn" href="/logout">EXIT</a>
+  <div class="cid-bar" data-cumulus-bar data-create="false"></div>
 </header>
 <div class="shell">
   <nav class="rail" id="rail">
@@ -29,15 +32,20 @@
     <div class="sect">OPERATIONS</div>
     <a href="#redteam" data-v="redteam">◬ RED TEAM <span class="k">4</span></a>
     <a href="#conjure" data-v="conjure">✦ CONJURE <span class="k">5</span></a>
+    <a href="#openclaw" data-v="openclaw">⟁ OPENCLAW <span class="k">6</span></a>
     <div class="sect">RECORD</div>
-    <a href="#jobs" data-v="jobs">≡ JOBS <span class="k">6</span></a>
-    <a href="#audit" data-v="audit">⌘ AUDIT <span class="k">7</span></a>
+    <a href="#jobs" data-v="jobs">≡ JOBS <span class="k">7</span></a>
+    <a href="#audit" data-v="audit">⌘ AUDIT <span class="k">8</span></a>
     <div class="foot">1MIND v0.1<br>127.0.0.1 ONLY<br>ALL ACTIONS AUDITED</div>
   </nav>
   <main id="main"></main>
 </div>
 <aside class="drawer" id="drawer"></aside>
 <div class="graph-tip" id="tip"></div>
+<!-- The Cumulus://ID account bar: a copy of https://id.cumuluscloud.app/id/bar.js (the CSP allows
+     scripts from this origin only). 1MIND keeps its own server session, so the bar's sign-in and
+     sign-out go to /auth/cid/start and /logout, and app.js tells it who is signed in. -->
+<script src="/cumulus-bar.js" data-client="1mind" data-signin="/auth/cid/start" data-signout="/logout" defer></script>
 <script src="/app.js" type="module"></script>
 </body>
 </html>

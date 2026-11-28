@@ -11,13 +11,23 @@ import { startJob, listJobs, getJob, cancelJob } from "./lib/jobs.js";
 import { listRepos, repoDetail, pullRepo, validRepo, owner, invalidateRepos } from "./lib/github.js";
 import { buildRepo, buildState } from "./lib/builder.js";
 import { DIVISIONS } from "./lib/products.js";
+import { withNetworkRetry } from "./lib/net.js";
 import * as rt from "./lib/redteam.js";
 import { conjure, refine } from "./conjure/engine.js";
+import { cidConfig, startSignIn, finishSignIn, clearPending, ownerMatch } from "./lib/cid.js";
 import { zipDeliverable } from "./conjure/zip.js";
+import * as oc from "./lib/openclaw.js";
+import { assistRoutes } from "./assist.js";
+import { toWebRequest, sendWebResponse } from "./openclaw/openclaw.mjs";
 
-const TOKEN = accessToken();
+// Server-side signing secret for session cookies. People never type it: they sign in with Cumulus ID.
+const SECRET = accessToken();
 const COOKIE = "onemind";
-const SESSION = crypto.createHmac("sha256", TOKEN).update("1mind-session-v1").digest("base64url");
+const SESSION_TTL_S = 43200;
+const CID = cidConfig(process.env, { clientId: "1mind" });
+const PUBLIC_URL = (process.env.ONEMIND_PUBLIC_URL || `http://127.0.0.1:${PORT}`).replace(/\/+$/, "");
+const REDIRECT_URI = `${PUBLIC_URL}/auth/cid/callback`;
+const SECURE = PUBLIC_URL.startsWith("https://");
 const PUBLIC = path.join(ROOT, "public");
 
 const safeEqual = (a, b) => {
@@ -26,7 +36,39 @@ const safeEqual = (a, b) => {
   return x.length === y.length && crypto.timingSafeEqual(x, y);
 };
 const cookies = (req) => Object.fromEntries((req.headers.cookie || "").split(/;\s*/).filter(Boolean).map((c) => [c.split("=")[0], c.split("=").slice(1).join("=")]));
-const authed = (req) => safeEqual(cookies(req)[COOKIE] || "", SESSION);
+const sign = (v) => crypto.createHmac("sha256", SECRET).update(`1mind-session-v3|${v}`).digest("base64url");
+const b64 = (s) => Buffer.from(s).toString("base64url");
+const unb64 = (s) => Buffer.from(s, "base64url").toString("utf8");
+// The session records which CID_OWNERS entry let this person in (a cid, username, handle or
+// email), so removing that entry from CID_OWNERS ends the session on the next request. It also
+// carries the name and address the Cumulus://ID account bar shows (GET /api/me).
+const sessionFor = (cid, owner, profile = {}) => {
+  const who = {};
+  for (const k of ["name", "username", "email"]) if (typeof profile[k] === "string" && profile[k]) who[k] = profile[k].slice(0, 200);
+  const v = `${b64(cid)}.${b64(owner)}.${b64(JSON.stringify(who))}.${Math.floor(Date.now() / 1000) + SESSION_TTL_S}`;
+  return `${v}.${sign(v)}`;
+};
+/** The signed-in session ({ cid, profile }), or null. */
+const session = (req) => {
+  const [id, owner, who, exp, mac] = String(cookies(req)[COOKIE] || "").split(".");
+  if (!id || !owner || !who || !exp || !mac || !safeEqual(mac, sign(`${id}.${owner}.${who}.${exp}`)) || Number(exp) < Date.now() / 1000) return null;
+  if (!CID.owners.includes(unb64(owner))) return null;
+  let profile = {};
+  try { profile = JSON.parse(unb64(who)) || {}; } catch { /* signed, so only an old format lands here */ }
+  return { cid: unb64(id), profile };
+};
+/** The signed-in Cumulus ID, or null. */
+const sessionCid = (req) => session(req)?.cid ?? null;
+// Behind nginx every request comes from 127.0.0.1; with ONEMIND_TRUST_PROXY=1 the audit log
+// records the X-Real-IP that nginx sets instead (only trusted when the peer is loopback).
+const TRUST_PROXY = process.env.ONEMIND_TRUST_PROXY === "1";
+const clientIp = (req) => {
+  const peer = req.socket.remoteAddress || "";
+  const loopback = peer === "127.0.0.1" || peer === "::1" || peer === "::ffff:127.0.0.1";
+  const real = String(req.headers["x-real-ip"] || "");
+  return TRUST_PROXY && loopback && /^[0-9a-fA-F:.]{2,45}$/.test(real) ? real : peer;
+};
+const authed = (req) => Boolean(sessionCid(req));
 
 const SEC_HEADERS = {
   "x-content-type-options": "nosniff",
@@ -49,12 +91,14 @@ async function readJson(req) {
   return s ? JSON.parse(s) : {};
 }
 
+const esc = (v) => String(v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 const LOGIN = (err) => `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>1MIND</title><link rel="stylesheet" href="/app.css"></head>
-<body class="login"><form method="post" action="/login" class="login-box">
+<body class="login"><form method="get" action="/auth/cid/start" class="login-box">
 <div class="brand-mark">1<span>MIND</span></div><div class="mono dim">INFINITUM CORPORATION · INTERNAL · RESTRICTED</div>
-${err ? `<div class="err">${err}</div>` : ""}
-<input name="token" type="password" autocomplete="current-password" placeholder="ACCESS TOKEN" required autofocus>
-<button>AUTHENTICATE</button></form></body></html>`;
+${err ? `<div class="err">${esc(err)}</div>` : ""}
+${CID.owners.length ? "" : `<div class="err">NO OWNERS SET · ADD YOUR CUMULUS ID TO CID_OWNERS</div>`}
+<button autofocus>SIGN IN WITH CUMULUS ID</button>
+<button class="alt" name="create" value="1">CREATE A CUMULUS ID</button></form></body></html>`;
 
 const MIME = { ".html": "text/html; charset=utf-8", ".css": "text/css", ".js": "text/javascript", ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon" };
 
@@ -128,8 +172,15 @@ async function overview() {
 /* ---------- router ---------- */
 
 const routes = [];
+// @scalvs / @scalus (SCALVS agent on OpenClaw) and @conjure (Conjure forecasts): /api/scalvs, /api/predict.
+const assist = assistRoutes(process.env);
 const route = (method, pattern, fn) => routes.push({ method, re: new RegExp("^" + pattern.replace(/:(\w+)/g, "(?<$1>[^/]+)") + "$"), fn });
 
+// Who is signed in, for the Cumulus://ID account bar (window.CumulusBar.setProfile).
+route("GET", "/api/me", async (_p, _b, req) => {
+  const s = session(req);
+  return { cid: s.cid, name: s.profile.name || s.profile.username || "", username: s.profile.username || "", email: s.profile.email || "" };
+});
 route("GET", "/api/overview", async () => overview());
 route("POST", "/api/sync", async () => {
   invalidateRepos();
@@ -147,18 +198,20 @@ route("POST", "/api/repos/:name/build", async ({ name }) => {
 });
 route("POST", "/api/fleet/:op", async ({ op }) => {
   if (!["pull", "build", "deploy-check"].includes(op) && op !== "pull-build") throw httpError(400, "bad op");
-  const repos = (await listRepos()).filter((r) => !r.archived);
-  return startJob({ kind: `fleet-${op}`, title: `Fleet ${op} (${repos.length} repos)` }, async (ctx) => {
-    const summary = { ok: [], failed: [], skipped: [] };
+  return startJob({ kind: `fleet-${op}`, title: `Fleet ${op}` }, async (ctx) => {
+    const net = { log: ctx.log, signal: ctx.signal };
+    const repos = (await withNetworkRetry(() => listRepos({ fresh: true }), { ...net, retries: 4 })).filter((r) => !r.archived);
+    ctx.log(`fleet ${op}: ${repos.length} repos`);
+    const summary = { ok: [], partial: [], failed: [], skipped: [] };
     for (const r of repos) {
       if (ctx.signal.aborted) throw new Error("cancelled");
       ctx.log(`━━ ${r.name}`);
       try {
-        if (op === "pull" || op === "pull-build") await pullRepo(r.name, ctx);
+        if (op === "pull" || op === "pull-build") await withNetworkRetry(() => pullRepo(r.name, ctx), net);
         if (op === "build" || op === "pull-build") {
-          const b = await buildRepo(r.name, ctx);
-          if (b.status === "skipped") {
-            summary.skipped.push(r.name);
+          const b = await withNetworkRetry(() => buildRepo(r.name, ctx), net);
+          if (b.status === "skipped" || b.status === "partial") {
+            summary[b.status].push(b.status === "skipped" ? `${r.name}: ${b.note}` : r.name);
             continue;
           }
         }
@@ -168,7 +221,7 @@ route("POST", "/api/fleet/:op", async ({ op }) => {
         summary.failed.push(r.name);
       }
     }
-    ctx.log(`done: ${summary.ok.length} ok, ${summary.failed.length} failed, ${summary.skipped.length} skipped`);
+    ctx.log(`done: ${summary.ok.length} ok, ${summary.partial.length} partial, ${summary.failed.length} failed, ${summary.skipped.length} skipped`);
     return summary;
   });
 });
@@ -217,7 +270,9 @@ route("POST", "/api/redteam/scan", async (_, b) => {
   throw httpError(400, "unknown module");
 });
 
-route("GET", "/api/conjure", async () => ({ live: hasClaude(), deliverables: await deliverables(), previewPort: PREVIEW_PORT }));
+// Public origin of the preview server (its own origin, so generated code can't call the 1MIND API).
+const PREVIEW_URL = (process.env.ONEMIND_PREVIEW_URL || `http://127.0.0.1:${PREVIEW_PORT}`).replace(/\/+$/, "");
+route("GET", "/api/conjure", async () => ({ live: hasClaude(), deliverables: await deliverables(), previewPort: PREVIEW_PORT, previewBase: PREVIEW_URL }));
 route("POST", "/api/conjure", async (_, b) => {
   const intent = String(b.intent || "").trim();
   if (!intent || intent.length > 4000) throw httpError(400, "intent must be 1-4000 chars");
@@ -239,6 +294,66 @@ route("POST", "/api/conjure/refine", async (_, b) => {
   return startJob({ kind: "conjure-refine", title: `Refine · ${b.dir}`, target: b.dir }, (ctx) => refine({ dir, change, provider, signal: ctx.signal, onEvent: conjureEvents(ctx.log) }).then(() => ({ dir: b.dir })));
 });
 
+/* ---------- OpenClaw ---------- */
+
+route("GET", "/api/openclaw", async () => {
+  let s;
+  try {
+    s = oc.settings();
+  } catch (e) {
+    return { error: e.message };
+  }
+  const h = await oc.health();
+  let agents = [];
+  let agentsError = null;
+  if (h.live) {
+    try {
+      agents = await oc.agents();
+    } catch (e) {
+      agentsError = e.message;
+    }
+  }
+  return {
+    settings: s,
+    installed: oc.installedVersion(),
+    gateway: oc.gatewayProcess(),
+    health: h,
+    agents,
+    agentsError,
+    live: hasClaude(),
+    installing: listJobs().some((j) => j.kind === "openclaw-install" && j.status === "running"),
+  };
+});
+route("GET", "/api/openclaw/logs", async () => oc.gatewayLogs(200));
+route("POST", "/api/openclaw/install", async () => {
+  if (listJobs().some((j) => j.kind === "openclaw-install" && j.status === "running")) throw httpError(409, "OpenClaw install already running");
+  audit("openclaw.install", { version: oc.OPENCLAW_VERSION });
+  return startJob({ kind: "openclaw-install", title: `Install OpenClaw ${oc.OPENCLAW_VERSION}` }, (ctx) => oc.install(ctx));
+});
+route("POST", "/api/openclaw/gateway/:op", async ({ op }) => {
+  if (op !== "start" && op !== "stop") throw httpError(400, "op must be start or stop");
+  try {
+    const g = op === "start" ? oc.startGateway() : oc.stopGateway();
+    audit(`openclaw.gateway.${op}`, { pid: g.pid });
+    return g;
+  } catch (e) {
+    throw httpError(409, e.message);
+  }
+});
+route("POST", "/api/openclaw/chat", async (_, b) => {
+  // Every turn is audited, failed ones too: agent and length, never the content.
+  const entry = { agent: b.agent || "openclaw/default", chars: String(b.message || "").length };
+  try {
+    const r = await oc.chat({ agent: b.agent || undefined, message: b.message, thread: b.thread || undefined });
+    audit("openclaw.chat", { ...entry, ok: true });
+    return r;
+  } catch (e) {
+    const status = e.status || (e.name === "TimeoutError" ? 504 : 502);
+    audit("openclaw.chat", { ...entry, ok: false, status });
+    throw httpError(status, e.message);
+  }
+});
+
 route("GET", "/api/audit", async () => readAudit(500));
 route("GET", "/api/settings", async () => settingsView());
 route("POST", "/api/settings", async (_, b) => updateGeoRouting(b.geoRouting));
@@ -251,15 +366,29 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, "http://localhost");
   try {
     if (url.pathname === "/login") {
-      if (req.method === "GET") return res.writeHead(200, { "content-type": "text/html; charset=utf-8", ...SEC_HEADERS }).end(LOGIN(""));
-      const token = new URLSearchParams(await body(req)).get("token") || "";
-      if (!safeEqual(token, TOKEN)) {
-        audit("auth.fail", { ip: req.socket.remoteAddress });
-        await new Promise((r) => setTimeout(r, 800));
-        return res.writeHead(401, { "content-type": "text/html; charset=utf-8", ...SEC_HEADERS }).end(LOGIN("ACCESS DENIED"));
+      if (req.method !== "GET") return res.writeHead(405).end();
+      return res.writeHead(200, { "content-type": "text/html; charset=utf-8", ...SEC_HEADERS }).end(LOGIN(""));
+    }
+    if (url.pathname === "/auth/cid/start" && req.method === "GET") {
+      if (!CID.clientId) return res.writeHead(503, { "content-type": "text/html; charset=utf-8", ...SEC_HEADERS }).end(LOGIN("CID_CLIENT_ID IS NOT SET"));
+      const go = startSignIn({ ...CID, redirectUri: REDIRECT_URI, secret: SECRET, create: url.searchParams.get("create") === "1" || url.searchParams.get("prompt") === "create", secure: SECURE });
+      return res.writeHead(302, { location: go.location, "set-cookie": go.cookie }).end();
+    }
+    if (url.pathname === "/auth/cid/callback" && req.method === "GET") {
+      try {
+        const { profile } = await finishSignIn({ ...CID, redirectUri: REDIRECT_URI, secret: SECRET, query: url.searchParams, cookies: cookies(req) });
+        const owner = ownerMatch(profile, CID.owners);
+        if (!owner) {
+          audit("auth.denied", { cid: profile.cid, ip: clientIp(req) });
+          return res.writeHead(403, { "content-type": "text/html; charset=utf-8", "set-cookie": clearPending(SECURE), ...SEC_HEADERS }).end(LOGIN("THIS CUMULUS ID HAS NO ACCESS"));
+        }
+        audit("auth.ok", { cid: profile.cid, ip: clientIp(req) });
+        const cookie = `${COOKIE}=${sessionFor(profile.cid, owner, profile)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${SESSION_TTL_S}${SECURE ? "; Secure" : ""}`;
+        return res.writeHead(303, { location: "/", "set-cookie": [cookie, clearPending(SECURE)] }).end();
+      } catch (e) {
+        audit("auth.fail", { ip: clientIp(req) });
+        return res.writeHead(401, { "content-type": "text/html; charset=utf-8", "set-cookie": clearPending(SECURE), ...SEC_HEADERS }).end(LOGIN(e.message));
       }
-      audit("auth.ok", { ip: req.socket.remoteAddress });
-      return res.writeHead(303, { location: "/", "set-cookie": `${COOKIE}=${SESSION}; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200` }).end();
     }
     if (url.pathname === "/logout") return res.writeHead(303, { location: "/login", "set-cookie": `${COOKIE}=; Path=/; Max-Age=0` }).end();
     if (url.pathname === "/app.css") return serveStatic(res, "/app.css");
@@ -279,6 +408,13 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname.startsWith("/api/")) {
       // CSRF: state-changing calls must carry the custom header (cookies are SameSite=Strict too).
       if (req.method !== "GET" && req.headers["x-1mind"] !== "1") return json(res, 403, { error: "missing x-1mind header" });
+      if (url.pathname === "/api/scalvs" || url.pathname === "/api/predict" || url.pathname.startsWith("/api/predict/")) {
+        const handled = await assist(await toWebRequest(req), sessionCid(req));
+        if (handled) {
+          audit(url.pathname === "/api/scalvs" ? "scalvs.ask" : "conjure.predict", { method: req.method, status: handled.status });
+          return void (await sendWebResponse(res, handled));
+        }
+      }
       for (const r of routes) {
         if (r.method !== req.method) continue;
         const m = url.pathname.match(r.re);
@@ -329,7 +465,7 @@ server.listen(PORT, "127.0.0.1", () => {
   preview.listen(PREVIEW_PORT, "127.0.0.1");
   audit("server.start", { port: PORT });
   console.log(`1MIND online  http://127.0.0.1:${PORT}`);
-  console.log(`access token  ${process.env.ONEMIND_TOKEN ? "(from ONEMIND_TOKEN)" : "in .1mind-token"}`);
+  console.log(`sign-in       Cumulus ID (${CID.issuer}), client ${CID.clientId}, ${CID.owners.length} owner(s) in CID_OWNERS`);
   console.log(`conjure       ${hasClaude() ? "live Claude" : "offline mock (set ANTHROPIC_API_KEY in .env for live)"}`);
   console.log(`geo routing   ${geoAtBoot.effective ? "on" : "off"}${geoAtBoot.envLocked ? " (INFINITUM_GEO_ENABLED)" : ""}${geoCli ? " (saved)" : ""}`);
 });
