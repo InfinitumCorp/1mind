@@ -50,6 +50,16 @@ The **OPENCLAW** view (key 6) runs an [OpenClaw](https://github.com/openclaw/ope
 
 After the first install, sign GitHub in once as the service user: `sudo -u onemind -H gh auth login`, then `sudo systemctl restart 1mind`. Sign-in needs `https://1mind-ru.infinitumcorporation.ai` on the `1mind` client's origins in infinitum-nexus `packages/cid/src/id-clients.ts`.
 
+## Geo routing
+
+Off by default. Policy decisions, audit lines, and red-team scan logs stay the same until an operator turns it on. The switch never allows or blocks a target; it only annotates country and domain category.
+
+- Console: **GEO OFF / GEO ON** in the top bar. The choice is stored in `data/settings.json`.
+- Environment: `INFINITUM_GEO_ENABLED=on` or `off` overrides the saved switch for that process.
+- CLI: `npm start -- --geo` or `npm start -- --no-geo` writes the saved switch.
+
+Datasets are the v2fly `geoip.dat` and `dlc.dat` (saved as `geosite.dat`) releases pinned in `data/geo/lock.json`. They are not committed. `npm run geo:fetch` downloads them and stops if the official `.sha256sum` asset disagrees with the lockfile. Attribution is in `THIRD_PARTY_NOTICES.md`.
+
 ## Red team rules of engagement
 
 - Repository modules only touch Infinitum repos pulled into the workspace.
