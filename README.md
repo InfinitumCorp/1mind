@@ -29,6 +29,31 @@ Sign in with Cumulus ID (id.cumuluscloud.app). People without one press **Create
 
 The top bar carries the Cumulus://ID account bar (`public/cumulus-bar.js`, a copy of `https://id.cumuluscloud.app/id/bar.js`, because the CSP allows scripts from this origin only): the signed-in person's initial, a menu with their name and `@cumuluscloud.app` address, **Manage your Cumulus://ID**, Cumulus://Mail, the Infinitum product launcher and **Sign out** (`/logout`). 1MIND keeps its own session cookie; `GET /api/me` tells the bar who is signed in.
 
+## Google free AI (Gemini free tier)
+
+Set `GEMINI_API_KEY` (or `GOOGLE_API_KEY`), a Google AI Studio key from the project on theinfinitumcorp@gmail.com, and Google becomes the first model for **Conjure** and **@search answers** (`src/lib/google-ai.js`). Models are picked automatically from the live model list (cached ~6 h): the "smart" tier prefers `gemini-4-*`, then the newest Flash (stable first), the newest Pro (a zero-quota 429 cools it for 24 h; the free tier has no Pro quota), `gemma-4-31b-it`, Flash-Lite, then the other Gemma; the "fast" tier prefers Flash-Lite, then `gemma-4-26b-a4b-it`, `gemma-4-31b-it`, then Flash. Non-chat models (tts, image, embedding, live, audio and so on) are never chosen, and Gemma's leading `<thought>` block is stripped. A 503 "high demand" cools a model for about a minute. `GEMINI_SMART_MODEL` / `GEMINI_FAST_MODEL` pin a model, `GEMINI_MODELS_JSON` is the list when the list call fails (default `gemini-flash-latest`, `gemini-flash-lite-latest`).
+
+On 429, 403, 404, 5xx or a timeout the model is cooled down and the next Google model is tried, then the existing providers (Claude for Conjure; `AI_BASE_URL` / OmniRoute for @search). Google does not serve Russia: a "User location is not supported" error cools Google for an hour and everything fails over; nothing is proxied around the block. The OpenClaw gateway keeps its own `OPENCLAW_MODEL`. Clients never hold the key.
+
+## Add any LLM by configuration
+
+Set `AI_PROVIDERS_JSON` (a JSON array) or `AI_PROVIDERS_FILE` (path to a JSON file) and each entry becomes a model provider for Conjure and @search answers, with no code change. Fields: `name`, `kind` (`openai` for any OpenAI-compatible server, `anthropic` for the Messages API, `gemini`), `baseUrl`, `apiKeyEnv` (the NAME of the env var holding the key; omit for keyless local servers), `smart` / `fast` (a list tried in order, or `"auto"` to discover models from `GET /models`), `priority` (lower runs first; Google is 10, Claude 100, default 50), `headers`, `enabled`.
+
+Keys are only read from the env var named in `apiKeyEnv`. An entry with a literal key (`apiKey`, an `Authorization` header, an `sk-...` value) is rejected, and keys are never logged. A bad entry gets one warning and is skipped. Failover is the same as Google: 429/5xx/timeouts cool the model, the next model and then the next provider are tried.
+
+```sh
+# 1. OpenAI-compatible host (Mistral; the same shape works for OpenRouter, Groq, Together, DeepSeek, xAI, vLLM)
+AI_PROVIDERS_JSON=[{"name":"mistral","kind":"openai","baseUrl":"https://api.mistral.ai/v1","apiKeyEnv":"MISTRAL_API_KEY","smart":["mistral-large-latest"],"fast":["mistral-small-latest"],"priority":20}]
+# 2. Anthropic
+AI_PROVIDERS_JSON=[{"name":"claude","kind":"anthropic","baseUrl":"https://api.anthropic.com/v1","apiKeyEnv":"ANTHROPIC_API_KEY","smart":["claude-opus-5-5"],"fast":["claude-haiku-5-5"],"priority":30}]
+# 3. Local Ollama (no key; models discovered from /models)
+AI_PROVIDERS_JSON=[{"name":"ollama","kind":"openai","baseUrl":"http://127.0.0.1:11434/v1","smart":"auto","fast":"auto","priority":90}]
+```
+
+Calls are non-streaming. Code is in `src/lib/llm-config.js`, `llm-router.js`, `llm-anthropic.js` and `llm-registry.js`.
+
+Privacy: the Gemini free tier lets Google use prompts to improve its products. Never send end-to-end-encrypted content or keys to a model.
+
 ## OpenClaw
 
 The **OPENCLAW** view (key 6) runs an [OpenClaw](https://github.com/openclaw/openclaw) agent gateway inside 1MIND and gives operators a console to talk to its agents.

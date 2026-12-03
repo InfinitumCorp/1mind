@@ -3,6 +3,9 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { ClaudeProvider, MockProvider, DEFAULT_MODEL } from "./conjure/providers.js";
+import { GoogleProvider, FailoverProvider } from "./conjure/google-provider.js";
+import { googleAI } from "./lib/google-ai.js";
+import { customRouters, GOOGLE_PRIORITY, CLAUDE_PRIORITY } from "./lib/llm-registry.js";
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const envFile = path.join(ROOT, ".env");
@@ -30,6 +33,11 @@ export function hasClaude() {
   return Boolean(process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN || process.env.ANTHROPIC_PROFILE);
 }
 
+/** Live model available: Claude, the Google free tier, or any LLM added by AI_PROVIDERS_JSON. */
+export function hasLiveModel() {
+  return hasClaude() || Boolean(process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY) || customRouters().length > 0;
+}
+
 /** Reads an integer setting from the environment; undefined when unset. */
 export function intEnv(name, min) {
   const v = process.env[name];
@@ -40,11 +48,21 @@ export function intEnv(name, min) {
 }
 
 export function makeProvider({ mock } = {}) {
-  if (mock || !hasClaude()) return new MockProvider({});
-  return new ClaudeProvider({
-    model: process.env.CONJURE_MODEL || DEFAULT_MODEL,
-    fallbacks: process.env.CONJURE_FALLBACKS !== "0",
-    timeoutMs: intEnv("CONJURE_TIMEOUT_MS", 1),
-    maxRetries: intEnv("CONJURE_MAX_RETRIES", 0) ?? 3,
-  });
+  if (mock) return new MockProvider({});
+  const ai = googleAI(); // Google free tier first when GEMINI_API_KEY is set
+  const items = [];
+  if (ai) items.push({ priority: GOOGLE_PRIORITY, p: new GoogleProvider({ ai }) });
+  if (hasClaude()) {
+    items.push({ priority: CLAUDE_PRIORITY, p: new ClaudeProvider({
+      model: process.env.CONJURE_MODEL || DEFAULT_MODEL,
+      fallbacks: process.env.CONJURE_FALLBACKS !== "0",
+      timeoutMs: intEnv("CONJURE_TIMEOUT_MS", 1),
+      maxRetries: intEnv("CONJURE_MAX_RETRIES", 0) ?? 3,
+    }) });
+  }
+  // Any LLM added by config (AI_PROVIDERS_JSON / AI_PROVIDERS_FILE); stable sort keeps built-ins first on ties.
+  for (const c of customRouters()) items.push({ priority: c.priority, p: new GoogleProvider({ ai: c.router, name: c.name }) });
+  const chain = items.sort((x, y) => x.priority - y.priority).map((i) => i.p);
+  if (!chain.length) return new MockProvider({});
+  return chain.length === 1 ? chain[0] : new FailoverProvider(chain);
 }

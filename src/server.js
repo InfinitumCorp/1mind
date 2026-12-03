@@ -4,7 +4,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
-import { ROOT, PORT, PREVIEW_PORT, CONJURED_DIR, accessToken, hasClaude, makeProvider } from "./config.js";
+import { ROOT, PORT, PREVIEW_PORT, CONJURED_DIR, accessToken, hasClaude, hasLiveModel, makeProvider } from "./config.js";
 import { applyGeoCli, settingsView, updateGeoRouting } from "./lib/geo.js";
 import { audit, readAudit } from "./lib/store.js";
 import { startJob, listJobs, getJob, cancelJob } from "./lib/jobs.js";
@@ -164,7 +164,7 @@ async function overview() {
     findings: { open: open.length, bySeverity: sev, total: findings.length },
     scope: rt.getScope(),
     jobs: listJobs().slice(0, 30),
-    conjure: { live: hasClaude(), deliverables: (await deliverables()).length },
+    conjure: { live: hasLiveModel(), deliverables: (await deliverables()).length },
     audit: readAudit(40),
     now: new Date().toISOString(),
   };
@@ -273,7 +273,7 @@ route("POST", "/api/redteam/scan", async (_, b) => {
 
 // Public origin of the preview server (its own origin, so generated code can't call the 1MIND API).
 const PREVIEW_URL = (process.env.ONEMIND_PREVIEW_URL || `http://127.0.0.1:${PREVIEW_PORT}`).replace(/\/+$/, "");
-route("GET", "/api/conjure", async () => ({ live: hasClaude(), deliverables: await deliverables(), previewPort: PREVIEW_PORT, previewBase: PREVIEW_URL }));
+route("GET", "/api/conjure", async () => ({ live: hasLiveModel(), deliverables: await deliverables(), previewPort: PREVIEW_PORT, previewBase: PREVIEW_URL }));
 route("POST", "/api/conjure", async (_, b) => {
   const intent = String(b.intent || "").trim();
   if (!intent || intent.length > 4000) throw httpError(400, "intent must be 1-4000 chars");
@@ -321,7 +321,7 @@ route("GET", "/api/openclaw", async () => {
     health: h,
     agents,
     agentsError,
-    live: hasClaude(),
+    live: hasLiveModel(),
     installing: listJobs().some((j) => j.kind === "openclaw-install" && j.status === "running"),
   };
 });
@@ -482,6 +482,6 @@ server.listen(PORT, "127.0.0.1", () => {
   audit("server.start", { port: PORT });
   console.log(`1MIND online  http://127.0.0.1:${PORT}`);
   console.log(`sign-in       Cumulus ID (${CID.issuer}), client ${CID.clientId}, ${CID.owners.length} owner(s) in CID_OWNERS`);
-  console.log(`conjure       ${hasClaude() ? "live Claude" : "offline mock (set ANTHROPIC_API_KEY in .env for live)"}`);
+  console.log(`conjure       ${hasLiveModel() ? `live (${[process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY ? "Google free tier" : "", hasClaude() ? "Claude" : ""].filter(Boolean).join(" then ")})` : "offline mock (set GEMINI_API_KEY or ANTHROPIC_API_KEY in .env for live)"}`);
   console.log(`geo routing   ${geoAtBoot.effective ? "on" : "off"}${geoAtBoot.envLocked ? " (INFINITUM_GEO_ENABLED)" : ""}${geoCli ? " (saved)" : ""}`);
 });
