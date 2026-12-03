@@ -29,6 +29,14 @@ Sign in with Cumulus ID (id.cumuluscloud.app). People without one press **Create
 
 The top bar carries the Cumulus://ID account bar (`public/cumulus-bar.js`, a copy of `https://id.cumuluscloud.app/id/bar.js`, because the CSP allows scripts from this origin only): the signed-in person's initial, a menu with their name and `@cumuluscloud.app` address, **Manage your Cumulus://ID**, Cumulus://Mail, the Infinitum product launcher and **Sign out** (`/logout`). 1MIND keeps its own session cookie; `GET /api/me` tells the bar who is signed in.
 
+## Google free AI (Gemini free tier)
+
+Set `GEMINI_API_KEY` (or `GOOGLE_API_KEY`), a Google AI Studio key from the project on theinfinitumcorp@gmail.com, and Google becomes the first model for **Conjure** and **@search answers** (`src/lib/google-ai.js`). Models are picked automatically from the live model list (cached ~6 h): the "smart" tier prefers the newest Gemini Pro, then Flash, then Gemma; the "fast" tier prefers Flash-Lite, then Flash, then Gemma. `GEMINI_SMART_MODEL` / `GEMINI_FAST_MODEL` pin a model, `GEMINI_MODELS_JSON` is the list when the list call fails (default `gemini-flash-latest`, `gemini-flash-lite-latest`).
+
+On 429, 403, 404, 5xx or a timeout the model is cooled down and the next Google model is tried, then the existing providers (Claude for Conjure; `AI_BASE_URL` / OmniRoute for @search). Google does not serve Russia: a "User location is not supported" error cools Google for an hour and everything fails over; nothing is proxied around the block. The OpenClaw gateway keeps its own `OPENCLAW_MODEL`. Clients never hold the key.
+
+Privacy: the Gemini free tier lets Google use prompts to improve its products. Never send end-to-end-encrypted content or keys to a model.
+
 ## OpenClaw
 
 The **OPENCLAW** view (key 6) runs an [OpenClaw](https://github.com/openclaw/openclaw) agent gateway inside 1MIND and gives operators a console to talk to its agents.
