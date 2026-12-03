@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createGoogleAI, rankModels, GoogleUnavailable } from "../src/lib/google-ai.js";
+import { createGoogleAI, rankModels, stripThought, ThoughtStripper, GoogleUnavailable } from "../src/lib/google-ai.js";
 import { toOpenAI, fromOpenAI, GoogleProvider } from "../src/conjure/google-provider.js";
 import { answerChat } from "../src/lib/web-search.js";
 
@@ -25,8 +25,8 @@ test("no key = provider absent", () => {
 
 test("model list ranking per tier", () => {
   const r = rankModels(LIST.models);
-  assert.deepEqual(r.smart, ["gemini-3.0-pro-preview", "gemini-2.5-pro", "gemini-2.5-flash", "gemma-3-27b-it", "gemma-3-4b-it"]);
-  assert.deepEqual(r.fast, ["gemini-2.5-flash-lite", "gemini-2.5-flash", "gemma-3-27b-it", "gemma-3-4b-it"]);
+  assert.deepEqual(r.smart, ["gemini-2.5-flash", "gemini-3.0-pro-preview", "gemini-2.5-pro", "gemma-3-27b-it", "gemini-2.5-flash-lite", "gemma-3-4b-it"]);
+  assert.deepEqual(r.fast, ["gemini-2.5-flash-lite", "gemma-3-4b-it", "gemma-3-27b-it", "gemini-2.5-flash"]);
 });
 
 test("fails over on 429 to the next ranked model and sends the key as bearer", async () => {
@@ -38,13 +38,13 @@ test("fails over on 429 to the next ranked model and sends the key as bearer", a
     return m === "gemini-2.5-flash-lite" ? json({ error: { status: "RESOURCE_EXHAUSTED" } }, 429, { "retry-after": "30" }) : ok(`via ${m}`);
   };
   const ai = createGoogleAI({ env: { GEMINI_API_KEY: "k" }, fetch });
-  assert.equal(await ai.chat([{ role: "user", content: "hi" }]), "via gemini-2.5-flash");
+  assert.equal(await ai.chat([{ role: "user", content: "hi" }]), "via gemma-3-4b-it");
   assert.deepEqual(ai.cooling(), ["gemini-2.5-flash-lite"]);
   assert.equal(calls.at(-1).init.headers.authorization, "Bearer k");
   assert.equal(calls[0].init.headers["x-goog-api-key"], "k");
   await ai.chat([{ role: "user", content: "again" }]);
   assert.equal(calls.filter((c) => c.url.includes("/models")).length, 1); // list cached
-  assert.equal(JSON.parse(calls.at(-1).init.body).model, "gemini-2.5-flash"); // cooled model skipped
+  assert.equal(JSON.parse(calls.at(-1).init.body).model, "gemma-3-4b-it"); // cooled model skipped
 });
 
 test("geo-block is a fail-over error and cools Google for an hour", async () => {
@@ -94,4 +94,62 @@ test("@search answers use Google first, then fall back", async () => {
   await assert.rejects(answerChat({}, down)([{ role: "user", content: "q" }]), (e) => e.status === 502);
   const up = { chat: async () => "google answer" };
   assert.equal(await answerChat({}, up)([]), "google answer");
+});
+
+const LIVE = ["gemini-4-hydrogen", "gemini-4-neon", "gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-flash-latest", "gemini-flash-lite-latest", "gemini-pro-latest", "gemini-3.1-pro-preview", "gemma-4-31b-it", "gemma-4-26b-a4b-it"];
+const BAD = ["gemini-3-tts", "gemini-3-pro-image", "nano-banana-pro", "lyria-3", "gemini-omni-flash", "gemini-3-transcribe", "gemini-robotics-er-2", "gemini-3-computer-use", "gemini-antigravity-flash", "deep-research-pro", "gemini-3-pro-customtools", "gemini-embedding-2", "gemini-3-flash-live", "gemini-3-flash-audio"];
+
+test("filter drops non-chat models and Gemini 4 element names rank first", () => {
+  const r = rankModels([...BAD, ...LIVE].map((name) => ({ name: `models/${name}` })));
+  for (const b of BAD) assert.ok(!r.smart.includes(b) && !r.fast.includes(b), b);
+  assert.deepEqual(r.smart, ["gemini-4-hydrogen", "gemini-4-neon", "gemini-3.8-flash", "gemini-flash-latest", "gemini-3.1-pro-preview", "gemini-pro-latest", "gemma-4-31b-it", "gemini-3.5-flash-lite", "gemini-flash-lite-latest", "gemma-4-26b-a4b-it"]);
+  assert.deepEqual(r.fast, ["gemini-3.5-flash-lite", "gemini-flash-lite-latest", "gemma-4-26b-a4b-it", "gemma-4-31b-it", "gemini-3.8-flash", "gemini-flash-latest"]);
+});
+
+test("zero-quota 429 cools the model for 24 hours", async () => {
+  let t = 1_000_000;
+  const fetch = async (url, init) => {
+    if (url.includes("/models")) return json({ models: [{ name: "models/gemini-pro-latest" }, { name: "models/gemma-4-31b-it" }] });
+    return JSON.parse(init.body).model === "gemini-pro-latest" ? json({ error: { status: "RESOURCE_EXHAUSTED", message: "Quota exceeded, limit: 0. Check your plan and billing details." } }, 429) : ok("g");
+  };
+  const ai = createGoogleAI({ env: { GEMINI_API_KEY: "k" }, fetch, now: () => t });
+  assert.equal(await ai.chat([{ role: "user", content: "x" }], { tier: "smart" }), "g");
+  assert.deepEqual(ai.cooling(), ["gemini-pro-latest"]);
+  t += 23 * 3600_000;
+  assert.deepEqual(ai.cooling(), ["gemini-pro-latest"]);
+  t += 2 * 3600_000;
+  assert.deepEqual(ai.cooling(), []);
+});
+
+test("503 high demand fails over and cools about a minute", async () => {
+  let t = 5_000_000;
+  const seen = [];
+  const fetch = async (url, init) => {
+    if (url.includes("/models")) return json({ models: [{ name: "models/gemini-3.8-flash" }, { name: "models/gemma-4-31b-it" }] });
+    const m = JSON.parse(init.body).model;
+    seen.push(m);
+    return m === "gemini-3.8-flash" ? json({ error: { message: "This model is currently experiencing high demand." } }, 503) : ok("fine");
+  };
+  const ai = createGoogleAI({ env: { GEMINI_API_KEY: "k" }, fetch, now: () => t });
+  assert.equal(await ai.chat([{ role: "user", content: "x" }], { tier: "smart" }), "fine");
+  assert.deepEqual(seen, ["gemini-3.8-flash", "gemma-4-31b-it"]);
+  t += 61_000;
+  assert.deepEqual(ai.cooling(), []);
+});
+
+test("Gemma thought blocks are stripped (plain, chat and streaming)", async () => {
+  assert.equal(stripThought("<thought>plan it</thought> Answer"), "Answer");
+  assert.equal(stripThought("<think>x y</think>Answer <thought>keep</thought>"), "Answer <thought>keep</thought>");
+  assert.equal(stripThought("No thought here"), "No thought here");
+  const fetch = async (url) => (url.includes("/models") ? json({ models: [{ name: "models/gemma-4-31b-it" }] }) : ok("<thought>hmm</thought>Hello"));
+  const ai = createGoogleAI({ env: { GEMINI_API_KEY: "k" }, fetch });
+  assert.equal(await ai.chat([{ role: "user", content: "x" }]), "Hello");
+  const p = new GoogleProvider({ ai: { complete: async () => ({ model: "gm", response: ok("<thought>a</thought>Hi") }) } });
+  assert.equal((await p.turn({ messages: [{ role: "user", content: "x" }] })).content[0].text, "Hi");
+  const st = new ThoughtStripper();
+  let out = "";
+  for (const c of ["<tho", "ught>pla", "n</thou", "ght>Hel", "lo ", "world"]) out += st.push(c);
+  assert.equal(out + st.flush(), "Hello world");
+  const plain = new ThoughtStripper();
+  assert.equal(plain.push("Hi ") + plain.push("there") + plain.flush(), "Hi there");
 });

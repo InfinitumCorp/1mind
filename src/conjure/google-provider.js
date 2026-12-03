@@ -1,6 +1,6 @@
 // Conjure provider backed by the Google AI router (Gemini free tier), plus a failover wrapper.
 // Speaks Anthropic-shaped messages to the engine and OpenAI-compatible chat to Google.
-import { GoogleUnavailable } from "../lib/google-ai.js";
+import { GoogleUnavailable, stripThought } from "../lib/google-ai.js";
 
 let ids = 0;
 
@@ -33,7 +33,7 @@ export function fromOpenAI(j) {
   const ch = j?.choices?.[0];
   const msg = ch?.message || {};
   const content = [];
-  const text = typeof msg.content === "string" ? msg.content : "";
+  const text = typeof msg.content === "string" ? stripThought(msg.content) : "";
   if (text) content.push({ type: "text", text });
   for (const c of msg.tool_calls || []) {
     let input = {};

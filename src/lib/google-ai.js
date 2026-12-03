@@ -7,7 +7,9 @@ const BASE = "https://generativelanguage.googleapis.com/v1beta";
 const LIST_TTL = 6 * 3600_000;
 const GEO_COOLDOWN = 3600_000;
 const STATIC_FALLBACK = { smart: ["gemini-flash-latest", "gemini-flash-lite-latest"], fast: ["gemini-flash-lite-latest", "gemini-flash-latest"] };
-const EXCLUDE = /embed|tts|image|audio|live|robotics|computer-use|aqa|imagen|veo|vision|learnlm/i;
+const EXCLUDE = /embed|tts|image|nano-banana|lyria|omni|transcribe|robotics|computer-use|antigravity|deep-research|customtools|audio|live|aqa|imagen|veo|vision|learnlm/i;
+const DAY = 86_400_000;
+const NO_QUOTA = /limit:\s*0|check your plan and billing/i; // free tier has no quota for this model
 const MAX_TRIES = 4;
 
 export class GoogleUnavailable extends Error {
@@ -30,6 +32,7 @@ const size = (id) => Number(id.match(/(\d+)b/i)?.[1] || 0);
 function family(id) {
   if (/^gemma/i.test(id)) return "gemma";
   if (!/^gemini/i.test(id)) return null;
+  if (/^gemini-4-[a-z]+$/i.test(id)) return "g4";
   if (/flash-lite/i.test(id)) return "lite";
   if (/flash/i.test(id)) return "flash";
   if (/pro/i.test(id)) return "pro";
@@ -38,7 +41,7 @@ function family(id) {
 
 /** Ranked model ids per tier from a /models response body. */
 export function rankModels(list) {
-  const fams = { pro: [], flash: [], lite: [], gemma: [] };
+  const fams = { g4: [], pro: [], flash: [], lite: [], gemma: [] };
   for (const m of list || []) {
     const id = String(m.name || m.id || "").replace(/^models\//, "");
     if (!id || EXCLUDE.test(id)) continue;
@@ -46,13 +49,55 @@ export function rankModels(list) {
     const f = family(id);
     if (f) fams[f].push(id);
   }
-  const sort = (a, f) => a.sort((x, y) => version(y) - version(x) || Number(stable(y)) - Number(stable(x)) || (f === "gemma" ? size(y) - size(x) : 0) || x.localeCompare(y));
-  for (const f of Object.keys(fams)) sort(fams[f], f);
+  const sort = (a) => a.sort((x, y) => version(y) - version(x) || Number(stable(y)) - Number(stable(x)) || size(y) - size(x) || x.localeCompare(y));
+  for (const f of Object.keys(fams)) sort(fams[f]);
   const uniq = (a) => [...new Set(a)];
+  const [bigGemma, ...otherGemma] = fams.gemma; // newest, largest first
+  // fast prefers the smaller (MoE) Gemma of the newest generation
+  const gen = fams.gemma.length ? version(fams.gemma[0]) : 0;
+  const newGemma = fams.gemma.filter((g) => version(g) === gen).sort((x, y) => size(x) - size(y));
   return {
-    smart: uniq([...fams.pro, ...fams.flash, ...fams.gemma]),
-    fast: uniq([...fams.lite, ...fams.flash, ...fams.gemma]),
+    smart: uniq([...fams.g4, ...fams.flash, ...fams.pro, ...(bigGemma ? [bigGemma] : []), ...fams.lite, ...otherGemma]),
+    fast: uniq([...fams.lite, ...newGemma, ...fams.gemma, ...fams.flash]),
   };
+}
+
+/** Removes a leading <thought>...</thought> / <think>...</think> block (Gemma 4 replies). */
+export function stripThought(text) {
+  return String(text ?? "").replace(/^\s*<(thought|think)>[\s\S]*?<\/(?:thought|think)>\s*/i, "");
+}
+
+/** Streaming version: push() chunks, it buffers until a leading thought block closes. */
+export class ThoughtStripper {
+  constructor() {
+    this.buf = "";
+    this.state = "start"; // start -> (buffering) -> pass
+  }
+  push(chunk) {
+    if (this.state === "pass") return chunk;
+    this.buf += chunk;
+    const head = this.buf.replace(/^\s+/, "");
+    const open = head.match(/^<(thought|think)>/i);
+    if (!open) {
+      // still a possible partial "<thought" prefix? keep buffering
+      if (head.length < 9 && "<thought>".startsWith(head.toLowerCase()) || head.length < 7 && "<think>".startsWith(head.toLowerCase())) return "";
+      return this.#release(this.buf);
+    }
+    const out = stripThought(this.buf);
+    if (out !== this.buf) return this.#release(out);
+    return "";
+  }
+  flush() {
+    const rest = this.state === "pass" ? "" : this.buf;
+    this.buf = "";
+    this.state = "pass";
+    return rest;
+  }
+  #release(text) {
+    this.state = "pass";
+    this.buf = "";
+    return text;
+  }
 }
 
 /**
@@ -134,9 +179,9 @@ export function createGoogleAI({ env = process.env, fetch: fetchImpl = globalThi
         hostUntil = now() + GEO_COOLDOWN;
         throw new GoogleUnavailable("Gemini API is not available from this location", { geo: true });
       }
-      if (res.status === 429 || /RESOURCE_EXHAUSTED/.test(text)) cool.set(model, now() + retryAfter(res));
+      if (res.status === 429 || /RESOURCE_EXHAUSTED/.test(text)) cool.set(model, now() + (NO_QUOTA.test(text) ? DAY : retryAfter(res)));
       else if (res.status === 403 || res.status === 404) cool.set(model, now() + 3600_000);
-      else if (res.status >= 500) cool.set(model, now() + 30_000);
+      else if (res.status >= 500) cool.set(model, now() + 60_000); // 503 "high demand": move on for ~1 min
       // other 4xx (e.g. this model rejects tools): just try the next model
     }
     throw new GoogleUnavailable(`Google AI failed: ${last}`);
@@ -147,7 +192,7 @@ export function createGoogleAI({ env = process.env, fetch: fetchImpl = globalThi
     const { response } = await complete({ messages, temperature, max_tokens: maxTokens, stream: false }, { tier, signal });
     const j = await response.json().catch(() => null);
     const c = j?.choices?.[0]?.message?.content;
-    const text = typeof c === "string" ? c : Array.isArray(c) ? c.map((p) => p?.text || "").join("") : "";
+    const text = stripThought(typeof c === "string" ? c : Array.isArray(c) ? c.map((p) => p?.text || "").join("") : "");
     if (!text) throw new GoogleUnavailable("Google AI returned an empty answer");
     return text;
   }
