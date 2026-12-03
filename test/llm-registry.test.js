@@ -1,0 +1,97 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { validateEntry, loadProviderEntries } from "../src/lib/llm-config.js";
+import { createCustomRouter } from "../src/lib/llm-router.js";
+import { customRouters, aiChat } from "../src/lib/llm-registry.js";
+import { toAnthropic, fromAnthropic } from "../src/lib/llm-anthropic.js";
+import { GoogleUnavailable } from "../src/lib/google-ai.js";
+import { GoogleProvider, FailoverProvider } from "../src/conjure/google-provider.js";
+
+const json = (b, s = 200, h = {}) => new Response(JSON.stringify(b), { status: s, headers: h });
+const oa = (t) => json({ choices: [{ message: { content: t }, finish_reason: "stop" }] });
+const MISTRAL = { name: "mistral", kind: "openai", baseUrl: "https://api.mistral.ai/v1/", apiKeyEnv: "MISTRAL_API_KEY", smart: ["mistral-large-latest"], fast: ["mistral-small-latest"], priority: 20, headers: {}, enabled: true };
+
+test("parses and validates entries; bad ones warn once and are skipped", () => {
+  const env = { AI_PROVIDERS_JSON: JSON.stringify([MISTRAL, { name: "x", kind: "nope" }, { name: "off", kind: "openai", baseUrl: "http://h/v1", smart: "auto", enabled: false }, { ...MISTRAL, name: "local", baseUrl: "http://localhost:11434/v1", apiKeyEnv: undefined, smart: "auto", fast: "auto", priority: "x" }]) };
+  const { entries, warnings } = loadProviderEntries(env);
+  assert.deepEqual(entries.map((e) => e.name), ["mistral", "local"]);
+  assert.equal(entries[0].baseUrl, "https://api.mistral.ai/v1");
+  assert.equal(entries[1].priority, 50);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /kind must be/);
+  assert.equal(loadProviderEntries({ AI_PROVIDERS_JSON: "{oops" }).warnings.length, 1);
+  const f = loadProviderEntries({ AI_PROVIDERS_FILE: "p.json" }, () => JSON.stringify([MISTRAL]));
+  assert.equal(f.entries.length, 1);
+  assert.equal(loadProviderEntries({ AI_PROVIDERS_FILE: "missing" }, () => { throw new Error("ENOENT"); }).warnings.length, 1);
+});
+
+test("literal keys are rejected and never echoed", () => {
+  const secret = "sk-live-0123456789abcdef";
+  for (const bad of [{ ...MISTRAL, apiKey: secret }, { ...MISTRAL, headers: { Authorization: `Bearer ${secret}` } }, { ...MISTRAL, headers: { "x-custom": secret } }, { ...MISTRAL, apiKeyEnv: secret }]) {
+    const r = validateEntry(bad);
+    assert.ok(r.error && !r.entry);
+    assert.ok(!r.error.includes(secret));
+  }
+  assert.ok(validateEntry(MISTRAL).entry);
+});
+
+test("priority orders custom providers around the built-ins", () => {
+  const env = { A_KEY: "a", B_KEY: "b", AI_PROVIDERS_JSON: JSON.stringify([{ ...MISTRAL, name: "late", apiKeyEnv: "A_KEY", priority: 200 }, { ...MISTRAL, name: "early", apiKeyEnv: "B_KEY", priority: 5 }, { ...MISTRAL, name: "nokey", apiKeyEnv: "MISSING" }]) };
+  assert.deepEqual(customRouters({ env, warn() {} }).map((c) => c.name), ["early", "late"]);
+});
+
+test("openai adapter: bearer key, base URL, model list in order, failover and cooldown", async () => {
+  const calls = [];
+  const fetch = async (url, init) => {
+    calls.push({ url, init });
+    return JSON.parse(init.body).model === "big" ? json({ error: "busy" }, 503) : oa("hi");
+  };
+  const r = createCustomRouter({ ...validateEntry({ ...MISTRAL, smart: ["big", "small"] }).entry }, { env: { MISTRAL_API_KEY: "k1" }, fetch });
+  assert.equal(await r.chat([{ role: "user", content: "x" }], { tier: "smart" }), "hi");
+  assert.equal(calls[0].url, "https://api.mistral.ai/v1/chat/completions");
+  assert.equal(calls[0].init.headers.authorization, "Bearer k1");
+  assert.deepEqual(r.cooling(), ["big"]);
+  assert.equal(createCustomRouter(validateEntry(MISTRAL).entry, { env: {} }), null);
+});
+
+test("openai adapter: auto discovers models from GET /models", async () => {
+  const seen = [];
+  const fetch = async (url, init) => (url.endsWith("/models") ? json({ data: [{ id: "big-1" }, { id: "text-embedding-3" }, { id: "tiny-mini" }] }) : (seen.push(JSON.parse(init.body).model), oa("ok")));
+  const e = validateEntry({ ...MISTRAL, smart: "auto", fast: "auto", apiKeyEnv: undefined }).entry;
+  const r = createCustomRouter(e, { env: {}, fetch });
+  await r.chat([{ role: "user", content: "x" }], { tier: "fast" });
+  await r.chat([{ role: "user", content: "x" }], { tier: "smart" });
+  assert.deepEqual(seen, ["tiny-mini", "big-1"]);
+});
+
+test("anthropic adapter maps messages, tools and replies both ways", async () => {
+  const a = toAnthropic({ max_tokens: 50, messages: [{ role: "system", content: "sys" }, { role: "user", content: "go" }, { role: "assistant", content: null, tool_calls: [{ id: "t1", type: "function", function: { name: "f", arguments: '{"a":1}' } }] }, { role: "tool", tool_call_id: "t1", content: "done" }], tools: [{ type: "function", function: { name: "f", description: "d", parameters: { type: "object" } } }] }, "claude-x");
+  assert.equal(a.system, "sys");
+  assert.deepEqual(a.messages.map((m) => m.role), ["user", "assistant", "user"]);
+  assert.deepEqual(a.messages[1].content[0], { type: "tool_use", id: "t1", name: "f", input: { a: 1 } });
+  assert.equal(a.messages[2].content[0].type, "tool_result");
+  assert.equal(a.tools[0].input_schema.type, "object");
+  const o = fromAnthropic({ content: [{ type: "text", text: "t" }, { type: "tool_use", id: "u", name: "f", input: { b: 2 } }], stop_reason: "tool_use", usage: { input_tokens: 3, output_tokens: 4 } });
+  assert.equal(o.choices[0].finish_reason, "tool_calls");
+  assert.equal(o.choices[0].message.tool_calls[0].function.arguments, '{"b":2}');
+  let req;
+  const fetch = async (url, init) => ((req = { url, init }), json({ content: [{ type: "text", text: "hello" }], stop_reason: "end_turn" }));
+  const r = createCustomRouter(validateEntry({ name: "claude", kind: "anthropic", baseUrl: "https://api.anthropic.com/v1", apiKeyEnv: "ANT", smart: ["claude-x"] }).entry, { env: { ANT: "ak" }, fetch });
+  assert.equal(await r.chat([{ role: "user", content: "hi" }]), "hello");
+  assert.equal(req.url, "https://api.anthropic.com/v1/messages");
+  assert.equal(req.init.headers["x-api-key"], "ak");
+  assert.equal(req.init.headers["anthropic-version"], "2023-06-01");
+  assert.equal(req.init.headers.authorization, undefined);
+});
+
+test("a failing custom provider fails over to the next one (chat and Conjure)", async () => {
+  const fetch = async (url) => (url.startsWith("https://down.test") ? json({}, 500) : oa("from b"));
+  const env = { K: "k", AI_PROVIDERS_JSON: JSON.stringify([{ name: "a", kind: "openai", baseUrl: "https://down.test/v1", apiKeyEnv: "K", smart: ["m"], priority: 20 }, { name: "b", kind: "openai", baseUrl: "https://up.test/v1", apiKeyEnv: "K", smart: ["m"], priority: 30 }]) };
+  assert.equal(await aiChat({ env, fetch, google: null }).chat([{ role: "user", content: "q" }]), "from b");
+  const [a, b] = customRouters({ env, fetch, warn() {} });
+  const fo = new FailoverProvider([new GoogleProvider({ ai: a.router, name: "a" }), new GoogleProvider({ ai: b.router, name: "b" })]);
+  const m = await fo.turn({ messages: [{ role: "user", content: "x" }] });
+  assert.equal(m.content[0].text, "from b");
+  assert.equal(fo.name, "b");
+  await assert.rejects(aiChat({ env: { ...env, AI_PROVIDERS_JSON: JSON.stringify([JSON.parse(env.AI_PROVIDERS_JSON)[0]]) }, fetch, google: null }).chat([]), GoogleUnavailable);
+});

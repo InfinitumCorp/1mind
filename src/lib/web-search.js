@@ -3,13 +3,13 @@
 // Off until SEARXNG_URL, YANDEX_SEARCH_API_KEY + YANDEX_FOLDER_ID or BRAVE_SEARCH_API_KEY is set;
 // answers use AI_BASE_URL/AI_API_KEY/AI_MODEL or OMNIROUTE_*.
 import { searchFromEnv, chatFromEnv, parseSearchMention } from "../search/search.mjs";
-import { googleAI } from "./google-ai.js";
+import { aiChat } from "./llm-registry.js";
 
 /**
  * Answer model: Google free tier first (when GEMINI_API_KEY is set), then the configured
  * AI_BASE_URL / OmniRoute chat. undefined lets searchFromEnv use its own default.
  */
-export function answerChat(env = process.env, ai = googleAI()) {
+export function answerChat(env = process.env, ai = aiChat()) {
   if (!ai) return undefined;
   let next;
   return async (messages, opts = {}) => {

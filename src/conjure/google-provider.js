@@ -49,8 +49,8 @@ export function fromOpenAI(j) {
 }
 
 export class GoogleProvider {
-  constructor({ ai, tier = "smart" }) {
-    this.name = "google";
+  constructor({ ai, tier = "smart", name = "google" }) {
+    this.name = name;
     this.model = "gemini-auto";
     this.ai = ai;
     this.tier = tier;
