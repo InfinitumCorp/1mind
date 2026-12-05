@@ -11,6 +11,7 @@ import crypto from "node:crypto";
 import { spawn } from "node:child_process";
 import { WORKSPACE } from "../config.js";
 import { DEFAULT_MODEL } from "../conjure/providers.js";
+import { readSecret, writeSecret } from "./inf512.js";
 
 export const OPENCLAW_VERSION = "2026.11.3";
 const HOME = path.join(WORKSPACE, "openclaw");
@@ -65,10 +66,19 @@ export function gatewayConfig({ port, token, model, workspace }) {
 
 function gatewayToken(env = process.env) {
   if (env.OPENCLAW_GATEWAY_TOKEN) return env.OPENCLAW_GATEWAY_TOKEN;
-  if (fs.existsSync(TOKEN_FILE)) return fs.readFileSync(TOKEN_FILE, "utf8").trim();
+  if (fs.existsSync(TOKEN_FILE)) {
+    // The stored token is either plaintext (legacy, no master key then) or a base64 INF5 envelope.
+    let raw;
+    try {
+      raw = readSecret("secret", "openclaw-gateway", fs.readFileSync(TOKEN_FILE, "utf8"), { who: "openclaw/gateway-token" });
+    } catch {
+      raw = null;
+    }
+    if (raw) return raw.trim();
+  }
   fs.mkdirSync(STATE, { recursive: true });
   const t = crypto.randomBytes(32).toString("base64url");
-  fs.writeFileSync(TOKEN_FILE, t + "\n", { mode: 0o600 });
+  fs.writeFileSync(TOKEN_FILE, writeSecret("secret", "openclaw-gateway", t) + "\n", { mode: 0o600 });
   return t;
 }
 

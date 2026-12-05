@@ -6,6 +6,7 @@ import { ClaudeProvider, MockProvider, DEFAULT_MODEL } from "./conjure/providers
 import { GoogleProvider, FailoverProvider } from "./conjure/google-provider.js";
 import { googleAI } from "./lib/google-ai.js";
 import { customRouters, GOOGLE_PRIORITY, CLAUDE_PRIORITY } from "./lib/llm-registry.js";
+import { readSecret, writeSecret } from "./lib/inf512.js";
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const envFile = path.join(ROOT, ".env");
@@ -19,13 +20,17 @@ export const REPOS_DIR = path.join(WORKSPACE, "repos");
 export const CONJURED_DIR = path.join(WORKSPACE, "conjured");
 for (const d of [DATA, REPOS_DIR, CONJURED_DIR]) fs.mkdirSync(d, { recursive: true });
 
-/** Console access token: env wins, else a persisted random one. */
+/** Console access token: env wins, else a persisted random one (inf512-sealed at rest when a master key is set). */
 export function accessToken() {
   if (process.env.ONEMIND_TOKEN) return process.env.ONEMIND_TOKEN;
   const f = path.join(ROOT, ".1mind-token");
-  if (fs.existsSync(f)) return fs.readFileSync(f, "utf8").trim();
+  if (fs.existsSync(f)) {
+    const raw = fs.readFileSync(f, "utf8");
+    const v = readSecret("secret", "onemind-access", raw, { who: ".1mind-token" });
+    if (v) return v;
+  }
   const t = crypto.randomBytes(24).toString("base64url");
-  fs.writeFileSync(f, t + "\n", { mode: 0o600 });
+  fs.writeFileSync(f, writeSecret("secret", "onemind-access", t) + "\n", { mode: 0o600 });
   return t;
 }
 
