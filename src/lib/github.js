@@ -4,6 +4,7 @@ import path from "node:path";
 import { exec } from "./jobs.js";
 import { REPOS_DIR } from "../config.js";
 import { productFor, EXCLUDED } from "./products.js";
+import { httpError } from "./http-body.js";
 
 const REPO_NAME = /^[A-Za-z0-9._-]{1,100}$/;
 export const validRepo = (n) => typeof n === "string" && REPO_NAME.test(n) && n !== "." && n !== ".." && !EXCLUDED.has(n);
@@ -116,7 +117,7 @@ export async function pullRepo(name, { exec: run }) {
 
 /** Live operational picture for one repo: commits, PRs, CI, security alerts, protection. */
 export async function repoDetail(name) {
-  if (!validRepo(name)) throw new Error("invalid repo name");
+  if (!validRepo(name)) throw httpError(400, "invalid repo name");
   const o = await owner();
   const base = `repos/${o}/${name}`;
   const repos = await listRepos();

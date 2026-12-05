@@ -8,6 +8,7 @@ import dns from "node:dns/promises";
 import tls from "node:tls";
 import crypto from "node:crypto";
 import { load, save, audit } from "./store.js";
+import { httpError } from "./http-body.js";
 import { noteGeo } from "./geo.js";
 import { listRepos, repoDir, owner, api, validRepo } from "./github.js";
 
@@ -21,8 +22,8 @@ export function getScope() {
 
 export function addDomain(domain, { operator, attestation }) {
   const d = String(domain || "").trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/.*$/, "");
-  if (!DOMAIN.test(d)) throw new Error("not a valid domain name");
-  if (attestation !== true) throw new Error("ownership/authorization attestation is required to add a target");
+  if (!DOMAIN.test(d)) throw httpError(400, "not a valid domain name");
+  if (attestation !== true) throw httpError(400, "ownership/authorization attestation is required to add a target");
   const scope = getScope();
   if (!scope.domains.some((x) => x.domain === d)) {
     scope.domains.push({ domain: d, addedAt: new Date().toISOString(), operator: operator || "operator", attested: true });
@@ -68,10 +69,10 @@ function commitFindings(module, target, fresh) {
 }
 
 export function triage(id, status) {
-  if (!["open", "accepted", "resolved", "false-positive"].includes(status)) throw new Error("bad status");
+  if (!["open", "accepted", "resolved", "false-positive"].includes(status)) throw httpError(400, "bad status");
   const all = getFindings();
   const f = all.find((x) => x.id === id);
-  if (!f) throw new Error("no such finding");
+  if (!f) throw httpError(404, "no such finding");
   f.status = status;
   save("findings", all);
   audit("finding.triage", { id, status });
