@@ -85,6 +85,23 @@ const TOOLS = [
 
 const RESERVED = new Set(["conjure.json", "transcript.jsonl"]);
 
+/**
+ * True when `path` resolves onto a reserved Conjure file, however it is written:
+ * './conjure.json', 'sub/../conjure.json', or a backslash variant on Windows. Backslashes are
+ * normalised to the forward slashes the workspace uses, then dot segments are collapsed, so
+ * `a/../conjure.json` no longer slips past an exact-string match.
+ */
+function reservedPath(p) {
+  const flat = String(p ?? "").replace(/\\/g, "/");
+  const norm = flat.split("/").reduce((acc, seg) => {
+    if (seg === "" || seg === ".") return acc;
+    if (seg === "..") { acc.pop(); return acc; }
+    acc.push(seg);
+    return acc;
+  }, []);
+  return norm.length === 1 && RESERVED.has(norm[0]);
+}
+
 // Hand-rolled validation: eager input streaming means the server does not
 // validate tool inputs, so the client must before running anything.
 function validateInput(name, input) {
@@ -92,7 +109,7 @@ function validateInput(name, input) {
   const str = (k) => typeof input[k] === "string" && input[k].length > 0;
   if (name === "write_file") {
     if (!(str("path") && typeof input.contents === "string")) return "write_file needs path and contents strings";
-    if (RESERVED.has(input.path.replace(/^\.\//, ""))) return `${input.path} is reserved for Conjure`;
+    if (reservedPath(input.path)) return `${input.path} is reserved for Conjure`;
     return null;
   }
   if (name === "read_file") return str("path") ? null : "read_file needs a path string";

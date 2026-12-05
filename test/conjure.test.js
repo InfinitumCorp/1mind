@@ -151,6 +151,50 @@ test("model cannot overwrite Conjure's own files", async () => {
   assert.equal(r.verification.ok, true);
 });
 
+test("reserved-file guard survives path-normalisation tricks", async () => {
+  const out = await tmp();
+  const tricks = ["conjure.json", "./conjure.json", "sub/../conjure.json", "a/b/../../transcript.jsonl"];
+  let n = 0;
+  const provider = {
+    name: "fake", model: "fake",
+    async turn({ jsonSchema, messages }) {
+      if (jsonSchema) return { content: [{ type: "text", text: JSON.stringify({ name: "T", summary: "s", kind: "other", files: [{ path: "a.txt", purpose: "p" }], acceptance: [] }) }], stop_reason: "end_turn" };
+      if (n < tricks.length) {
+        n++;
+        return { content: [{ type: "tool_use", id: `t${n}`, name: "write_file", input: { path: tricks[n - 1], contents: "{}" } }], stop_reason: "tool_use" };
+      }
+      // Every trick must have been rejected as reserved before reaching the workspace.
+      assert.equal(messages.at(-1).content.length, 1, "one tool result per attempted write");
+      for (const b of messages.filter((m) => m.role === "user" && Array.isArray(m.content)).flatMap((m) => m.content)) {
+        assert.equal(b.is_error, true, "write onto a reserved file must be an error");
+        assert.match(b.content, /reserved/);
+      }
+      return { content: [{ type: "tool_use", id: "tf", name: "write_file", input: { path: "a.txt", contents: "hi" } }, { type: "tool_use", id: "te", name: "finish", input: { summary: "ok" } }], stop_reason: "tool_use" };
+    },
+  };
+  const r = await conjure({ intent: "x", provider, outDir: out });
+  assert.equal(r.verification.ok, true);
+});
+
+test("the manifest can still be written when deliverables fill the file cap", async () => {
+  const out = await tmp();
+  let n = 0;
+  const provider = {
+    name: "fake", model: "fake",
+    async turn({ jsonSchema }) {
+      if (jsonSchema) return { content: [{ type: "text", text: JSON.stringify({ name: "Cap", summary: "s", kind: "other", files: [{ path: "f0.txt", purpose: "p" }], acceptance: [] }) }], stop_reason: "end_turn" };
+      if (++n === 1) {
+        return { content: Array.from({ length: 60 }, (_, i) => ({ type: "tool_use", id: `w${i}`, name: "write_file", input: { path: `f${i}.txt`, contents: "x" } })), stop_reason: "tool_use" };
+      }
+      return { content: [{ type: "tool_use", id: "fin", name: "finish", input: { summary: "60 files written" } }], stop_reason: "tool_use" };
+    },
+  };
+  // Before the fix this threw "too many files" on the conjure.json manifest write and failed the run.
+  const r = await conjure({ intent: "fill the cap", provider, outDir: out });
+  assert.equal(r.verification.ok, true);
+  assert.equal(r.files.length, 60); // all 60 model files survived; conjure.json is excluded from the listing
+});
+
 test("verifier checks local links, imports and CSS", async () => {
   const ws = await new Workspace(await tmp()).init();
   await ws.write("index.html", `<!doctype html><html><head><meta name="viewport" content="width=device-width"><title>T</title>
