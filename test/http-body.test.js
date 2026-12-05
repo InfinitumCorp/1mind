@@ -3,7 +3,7 @@
 // not a 500 from the server.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { PassThrough } from "node:stream";
+import { PassThrough, Readable } from "node:stream";
 import { httpError, readBody, readJson } from "../src/lib/http-body.js";
 
 const streamOf = (...chunks) => {
@@ -12,6 +12,8 @@ const streamOf = (...chunks) => {
   s.end();
   return s;
 };
+// One Buffer per byte: the worst case for a multibyte character straddling TCP chunks.
+const byteStream = (value) => Readable.from(Array.from(Buffer.from(value), (b) => Buffer.from([b])));
 
 test("readJson parses a JSON body", async () => {
   assert.deepEqual(await readJson(streamOf('{"a":1,"b":[2]}')), { a: 1, b: [2] });
@@ -41,6 +43,30 @@ test("a body just under the limit goes through", async () => {
 
 test("readJson propagates the 413 for an oversized body", async () => {
   await assert.rejects(readJson(streamOf("z".repeat(70_000))), (e) => e.status === 413);
+});
+
+test("a multibyte character split across chunks is reassembled, not corrupted", async () => {
+  // "Аня" is Cyrillic: every character is 2 UTF-8 bytes.
+  assert.deepEqual(await readJson(byteStream('{"name":"Аня"}')), { name: "Аня" });
+});
+
+test("non-ASCII text in one chunk is preserved", async () => {
+  assert.deepEqual(await readJson(streamOf('{"название":"привет"}')), { название: "привет" });
+});
+
+test("the 64 KiB limit counts raw bytes, not UTF-16 units", async () => {
+  const threeByte = "界".repeat(30_000); // 90,000 bytes but only 30,000 code units
+  await assert.rejects(readBody(streamOf(threeByte)), (e) => e.status === 413);
+});
+
+test("a non-object JSON body reads as {} so handlers don't crash on it", async () => {
+  for (const body of ["null", "42", "true", '"hi"', "[1,2]"]) {
+    assert.deepEqual(await readJson(streamOf(body)), {}, `body: ${body}`);
+  }
+});
+
+test("a whitespace-only body reads as {}", async () => {
+  assert.deepEqual(await readJson(streamOf("   \n ")), {});
 });
 
 test("httpError tags errors with a status without changing the message", () => {
