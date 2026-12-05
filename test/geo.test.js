@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import net from "node:net";
+import crypto from "node:crypto";
 import { spawn } from "node:child_process";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -249,7 +250,7 @@ test("console geo switch persists and defaults off", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "1mind-geo-http-"));
   const port = await freePort();
   const preview = await freePort();
-  const env = { ...process.env, ONEMIND_TOKEN: "test-token", ONEMIND_DATA: dir, PORT: String(port), PREVIEW_PORT: String(preview) };
+  const env = { ...process.env, ONEMIND_TOKEN: "test-token", CID_OWNERS: "cid_ada", ONEMIND_DATA: dir, PORT: String(port), PREVIEW_PORT: String(preview) };
   delete env.INFINITUM_GEO_ENABLED;
   delete env.INFINITUM_GEO_DIR;
   const child = spawn(process.execPath, ["src/server.js"], { cwd: ROOT, env, stdio: ["ignore", "pipe", "pipe"] });
@@ -276,14 +277,14 @@ test("console geo switch persists and defaults off", async () => {
         reject(new Error(`server exited ${code}\n${out}\n${err}`));
       });
     });
-    const login = await fetch(`http://127.0.0.1:${port}/login`, {
-      method: "POST",
-      body: new URLSearchParams({ token: "test-token" }),
-      redirect: "manual",
-    });
-    const cookie = /onemind=([^;]+)/.exec(login.headers.get("set-cookie") || "");
-    assert.ok(cookie, "session cookie");
-    const headers = { cookie: `onemind=${cookie[1]}` };
+    const login = await fetch(`http://127.0.0.1:${port}/login`, { redirect: "manual" });
+    assert.equal(login.status, 200);
+    // ONEMIND_TOKEN is only the cookie-signing secret. A session is a Cumulus ID allow-list entry.
+    const b64 = (s) => Buffer.from(s).toString("base64url");
+    const exp = Math.floor(Date.now() / 1000) + 3600;
+    const body = `${b64("cid_ada")}.${b64("cid_ada")}.${b64(JSON.stringify({ name: "Ada" }))}.${exp}`;
+    const mac = crypto.createHmac("sha256", "test-token").update(`1mind-session-v3|${body}`).digest("base64url");
+    const headers = { cookie: `onemind=${body}.${mac}` };
     const page = await fetch(`http://127.0.0.1:${port}/`, { headers });
     const html = await page.text();
     assert.match(html, /id="geo-toggle"/);
