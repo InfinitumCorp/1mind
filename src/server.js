@@ -410,7 +410,8 @@ const server = http.createServer(async (req, res) => {
       if (!dir || !fs.existsSync(dir)) return res.writeHead(404).end();
       const zip = await zipDeliverable(dir);
       audit("conjure.download", { dir: path.basename(dir) });
-      return res.writeHead(200, { "content-type": "application/zip", "content-disposition": `attachment; filename="${path.basename(dir)}.zip"` }).end(zip);
+      // zipDeliverable() returns { name, buffer, files }; the wire wants the bytes.
+      return res.writeHead(200, { "content-type": "application/zip", "content-disposition": `attachment; filename="${path.basename(dir)}.zip"` }).end(zip.buffer);
     }
 
     if (url.pathname.startsWith("/api/")) {
