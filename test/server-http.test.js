@@ -71,6 +71,41 @@ async function bootServer(env = {}) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+test("a taken preview port degrades the console instead of crashing it", async () => {
+  const squatter = net.createServer();
+  await new Promise((r) => squatter.listen(0, "127.0.0.1", r));
+  const previewPort = squatter.address().port;
+  const { port, stop } = await bootServer({ PREVIEW_PORT: String(previewPort) });
+  try {
+    const me = await fetch(`http://127.0.0.1:${port}/api/me`, { headers: { cookie: sessionCookie("test-token") } });
+    assert.equal(me.status, 200);
+  } finally {
+    await stop();
+    squatter.close();
+  }
+});
+
+test("a taken main port exits with a clear message, not a raw stack", async () => {
+  const squatter = net.createServer();
+  await new Promise((r) => squatter.listen(0, "127.0.0.1", r));
+  const port = squatter.address().port;
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "1mind-http-test-"));
+  const child = spawn(process.execPath, ["src/server.js"], {
+    cwd: ROOT,
+    env: { ...process.env, ONEMIND_TOKEN: "test-token", ONEMIND_DATA: dataDir, PORT: String(port), PREVIEW_PORT: String(await freePort()) },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let out = "";
+  child.stdout.on("data", (d) => (out += d));
+  child.stderr.on("data", (d) => (out += d));
+  const code = await new Promise((resolve) => child.on("exit", (c) => resolve(c)));
+  squatter.close();
+  assert.equal(code, 1);
+  assert.match(out, /cannot listen/);
+  assert.match(out, /already running/);
+  assert.doesNotMatch(out, /at Server\.listen|at new Server|node:internal/);
+});
+
 test("the running server gates, parses, and reports errors per contract", async () => {
   const { port, stop } = await bootServer();
   const api = (p, init) => fetch(`http://127.0.0.1:${port}${p}`, init);

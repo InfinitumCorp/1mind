@@ -470,6 +470,18 @@ const preview = http.createServer(async (req, res) => {
 const geoCli = applyGeoCli();
 const geoAtBoot = settingsView();
 
+// A listen failure must be a clear message, not an uncaught 'error' event that kills
+// the process with a raw stack (double start, stale instance, port squatted by accident).
+server.on("error", (e) => {
+  console.error(`1MIND cannot listen on 127.0.0.1:${PORT}: ${e.message}${e.code === "EADDRINUSE" ? " (is another 1MIND already running?)" : ""}`);
+  process.exit(1);
+});
+// The preview origin serves conjured deliverables only: if its port is taken, keep the
+// console up (degraded) rather than taking down the whole platform.
+preview.on("error", (e) => {
+  console.error(`preview server cannot listen on 127.0.0.1:${PREVIEW_PORT}: ${e.message}; /api/conjure downloads still work, previews are unavailable`);
+});
+
 server.listen(PORT, "127.0.0.1", () => {
   preview.listen(PREVIEW_PORT, "127.0.0.1");
   audit("server.start", { port: PORT });
