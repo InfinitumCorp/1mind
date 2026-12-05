@@ -20,6 +20,7 @@ import * as oc from "./lib/openclaw.js";
 import { searchStatus, askSearch } from "./lib/web-search.js";
 import { assistRoutes } from "./assist.js";
 import { toWebRequest, sendWebResponse } from "./openclaw/openclaw.mjs";
+import { httpError, readJson } from "./lib/http-body.js";
 
 // Server-side signing secret for session cookies. People never type it: they sign in with Cumulus ID.
 const SECRET = accessToken();
@@ -78,19 +79,6 @@ const SEC_HEADERS = {
   "content-security-policy": "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'",
 };
 const json = (res, status, data) => res.writeHead(status, { "content-type": "application/json", ...SEC_HEADERS }).end(JSON.stringify(data));
-
-async function body(req) {
-  let s = "";
-  for await (const c of req) {
-    s += c;
-    if (s.length > 65536) throw new Error("body too large");
-  }
-  return s;
-}
-async function readJson(req) {
-  const s = await body(req);
-  return s ? JSON.parse(s) : {};
-}
 
 const esc = (v) => String(v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 const LOGIN = (err) => `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>1MIND</title><link rel="stylesheet" href="/app.css"></head>
@@ -233,7 +221,15 @@ route("POST", "/api/jobs/:id/cancel", async ({ id }) => ({ cancelled: cancelJob(
 
 route("GET", "/api/redteam", async () => ({ findings: rt.getFindings(), scope: rt.getScope() }));
 route("POST", "/api/redteam/scope", async (_, b) => rt.addDomain(b.domain, { operator: b.operator, attestation: b.attestation }));
-route("DELETE", "/api/redteam/scope/:domain", async ({ domain }) => rt.removeDomain(decodeURIComponent(domain)));
+route("DELETE", "/api/redteam/scope/:domain", async ({ domain }) => {
+  let name;
+  try {
+    name = decodeURIComponent(domain);
+  } catch {
+    throw httpError(400, "bad percent-encoding in domain");
+  }
+  return rt.removeDomain(name);
+});
 route("POST", "/api/redteam/findings/:id", async ({ id }, b) => rt.triage(id, b.status));
 route("POST", "/api/redteam/scan", async (_, b) => {
   const { module, target } = b;
@@ -373,10 +369,6 @@ route("POST", "/api/search", async (_, b) => {
 route("GET", "/api/audit", async () => readAudit(500));
 route("GET", "/api/settings", async () => settingsView());
 route("POST", "/api/settings", async (_, b) => updateGeoRouting(b.geoRouting));
-
-function httpError(status, message) {
-  return Object.assign(new Error(message), { status });
-}
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, "http://localhost");

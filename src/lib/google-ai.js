@@ -67,36 +67,68 @@ export function stripThought(text) {
   return String(text ?? "").replace(/^\s*<(thought|think)>[\s\S]*?<\/(?:thought|think)>\s*/i, "");
 }
 
-/** Streaming version: push() chunks, it buffers until a leading thought block closes. */
+/** Streaming version of stripThought(): however the input is chunked, the concatenated
+ *  emissions always equal stripThought(whole input). */
 export class ThoughtStripper {
   constructor() {
     this.buf = "";
-    this.state = "start"; // start -> (buffering) -> pass
+    this.hold = false; // true: whitespace buffered right after </thought> (the regex's trailing \s*)
+    this.passed = false; // true: leading thought block ruled out or handled; stream through
   }
+
   push(chunk) {
-    if (this.state === "pass") return chunk;
+    if (this.passed) return chunk;
     this.buf += chunk;
-    const head = this.buf.replace(/^\s+/, "");
-    const open = head.match(/^<(thought|think)>/i);
-    if (!open) {
-      // still a possible partial "<thought" prefix? keep buffering
-      if (head.length < 9 && "<thought>".startsWith(head.toLowerCase()) || head.length < 7 && "<think>".startsWith(head.toLowerCase())) return "";
-      return this.#release(this.buf);
+    if (this.hold) {
+      // Swallow the whitespace run that directly follows the closing tag; emit from the
+      // first non-whitespace character on.
+      const i = this.buf.search(/\S/);
+      if (i < 0) return "";
+      const out = this.buf.slice(i);
+      this.#pass();
+      return out;
     }
-    const out = stripThought(this.buf);
-    if (out !== this.buf) return this.#release(out);
-    return "";
+    const lead = this.buf.match(/^\s*/)[0];
+    const rest = this.buf.slice(lead.length);
+    if (!rest) return ""; // all whitespace so far: may precede a thought block
+    if (/^<(?:thought|think)>/i.test(rest)) {
+      const m = /^<(?:thought|think)>[\s\S]*?<\/(?:thought|think)>/i.exec(rest);
+      if (!m) return ""; // block opened, closing tag not seen yet
+      const tail = rest.slice(m[0].length);
+      if (/\S/.test(tail)) {
+        // The regex consumes whitespace right after the closing tag: emit from the first non-ws.
+        const out = tail.slice(tail.search(/\S/));
+        this.#pass();
+        return out;
+      }
+      this.hold = true;
+      this.buf = tail;
+      return "";
+    }
+    const low = rest.toLowerCase();
+    if (low.length <= 9 && ["<thought>", "<think"].some((t) => t.startsWith(low))) {
+      return ""; // could still become an opening tag; keep buffering
+    }
+    // Not a thought block after all: stream everything through unchanged.
+    const out = lead + rest;
+    this.#pass();
+    return out;
   }
+
+  /** End of stream: what remains, exactly as stripThought() leaves it on the whole input. */
   flush() {
-    const rest = this.state === "pass" ? "" : this.buf;
+    let out = "";
+    if (!this.passed) out = this.hold ? "" : stripThought(this.buf);
+    this.passed = true;
+    this.hold = false;
     this.buf = "";
-    this.state = "pass";
-    return rest;
+    return out;
   }
-  #release(text) {
-    this.state = "pass";
+
+  #pass() {
+    this.passed = true;
+    this.hold = false;
     this.buf = "";
-    return text;
   }
 }
 
