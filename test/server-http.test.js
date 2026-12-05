@@ -1,0 +1,157 @@
+// Boots the real server.js on ephemeral ports and exercises endpoints over HTTP:
+// auth gate, CSRF gate, body parsing, error statuses (fixes committed this sweep),
+// and a full mock Conjure run -> zip download, which unit tests never covered end-to-end.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+import fs from "node:fs";
+import crypto from "node:crypto";
+
+const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")), "..");
+
+function freePort() {
+  return new Promise((resolve, reject) => {
+    const server = net.createServer();
+    server.listen(0, "127.0.0.1", () => {
+      const { port } = server.address();
+      server.close(() => resolve(port));
+    });
+    server.on("error", reject);
+  });
+}
+
+const b64 = (s) => Buffer.from(s).toString("base64url");
+/** Signed session cookie for CID_OWNERS=cid_ada, exactly what finishSignIn would set. */
+function sessionCookie(token) {
+  const body = `${b64("cid_ada")}.${b64("cid_ada")}.${b64(JSON.stringify({ name: "Ada" }))}.${Math.floor(Date.now() / 1000) + 3600}`;
+  const mac = crypto.createHmac("sha256", token).update(`1mind-session-v3|${body}`).digest("base64url");
+  return `onemind=${body}.${mac}`;
+}
+
+async function bootServer(env = {}) {
+  const port = await freePort();
+  const previewPort = await freePort();
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "1mind-http-test-"));
+  const e = {
+    ...process.env,
+    ONEMIND_TOKEN: "test-token",
+    CID_OWNERS: "cid_ada",
+    ONEMIND_DATA: dataDir,
+    PORT: String(port),
+    PREVIEW_PORT: String(previewPort),
+    ...env,
+  };
+  delete e.INFINITUM_GEO_ENABLED;
+  const child = spawn(process.execPath, ["src/server.js"], { cwd: ROOT, env: e, stdio: ["ignore", "pipe", "pipe"] });
+  let err = "";
+  child.stderr.on("data", (d) => (err += d));
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`server did not start\n${err}`)), 8000);
+    child.stdout.on("data", (d) => {
+      if (String(d).includes("1MIND online")) {
+        clearTimeout(timer);
+        resolve();
+      }
+    });
+    child.on("exit", (code) => {
+      clearTimeout(timer);
+      reject(new Error(`server exited ${code}\n${err}`));
+    });
+  });
+  const stop = () =>
+    new Promise((resolve) => {
+      child.on("exit", resolve);
+      child.kill("SIGTERM");
+    });
+  return { port, dataDir, stop };
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+test("the running server gates, parses, and reports errors per contract", async () => {
+  const { port, stop } = await bootServer();
+  const api = (p, init) => fetch(`http://127.0.0.1:${port}${p}`, init);
+  const headers = { cookie: sessionCookie("test-token") };
+  try {
+    // Unauthenticated: APIs are 401 JSON, pages redirect to /login, /login renders.
+    assert.equal((await api("/api/overview")).status, 401);
+    const home = await api("/", { redirect: "manual" });
+    assert.equal(home.status, 303);
+    assert.equal(home.headers.get("location"), "/login");
+    assert.equal((await api("/login")).status, 200);
+
+    // Authenticated reads work.
+    const me = await api("/api/me", { headers });
+    assert.deepEqual(await me.json(), { cid: "cid_ada", name: "Ada", username: "", email: "" });
+
+    // CSRF: state-changing calls need the x-1mind header even with a valid session.
+    assert.equal((await api("/api/redteam/scope", { method: "POST", headers })).status, 403);
+
+    // Client mistakes are client errors.
+    const badDomain = await api("/api/redteam/scope", { method: "POST", headers: { ...headers, "content-type": "application/json", "x-1mind": "1" }, body: JSON.stringify({ domain: "not a domain!!", attestation: true }) });
+    assert.equal(badDomain.status, 400);
+    const noAttest = await api("/api/redteam/scope", { method: "POST", headers: { ...headers, "content-type": "application/json", "x-1mind": "1" }, body: JSON.stringify({ domain: "scope.example.com" }) });
+    assert.equal(noAttest.status, 400);
+    const malformed = await api("/api/redteam/scope", { method: "POST", headers: { ...headers, "content-type": "application/json", "x-1mind": "1" }, body: "{not json" });
+    assert.equal(malformed.status, 400);
+    const missingFinding = await api("/api/redteam/findings/nope", { method: "POST", headers: { ...headers, "content-type": "application/json", "x-1mind": "1" }, body: JSON.stringify({ status: "resolved" }) });
+    assert.equal(missingFinding.status, 404);
+    assert.equal((await api("/api/nosuch", { headers })).status, 404);
+
+    // Scope CRUD over HTTP stores and removes a domain.
+    const added = await api("/api/redteam/scope", { method: "POST", headers: { ...headers, "content-type": "application/json", "x-1mind": "1" }, body: JSON.stringify({ domain: "https://surface.example.com/path", operator: "ada", attestation: true }) });
+    assert.equal(added.status, 200);
+    const scoped = (await (await api("/api/redteam", { headers })).json());
+    assert.ok(scoped.scope.domains.some((d) => d.domain === "surface.example.com"));
+    const removed = await api(`/api/redteam/scope/${encodeURIComponent("surface.example.com")}`, { method: "DELETE", headers: { ...headers, "x-1mind": "1" } });
+    assert.equal(removed.status, 200);
+
+    // A full Conjure run against the offline mock provider, then the zip download.
+    const started = await api("/api/conjure", { method: "POST", headers: { ...headers, "content-type": "application/json", "x-1mind": "1" }, body: JSON.stringify({ intent: "counter demo", mock: true }) });
+    assert.equal(started.status, 202);
+    const job = await started.json();
+    assert.equal(job.status, "running");
+    let done = null;
+    for (let i = 0; i < 100 && !done; i++) {
+      await sleep(150);
+      const j = await (await api(`/api/jobs/${job.id}`, { headers })).json();
+      if (j.status !== "running") done = j;
+    }
+    assert.ok(done, "conjure job never finished");
+    assert.equal(done.status, "ok");
+    assert.equal(done.result.ok, true);
+    const dir = done.result.dir;
+
+    // Download comes back as real zip bytes with the workspace files inside.
+    const dl = await api(`/api/conjure/download?dir=${encodeURIComponent(dir)}`, { headers });
+    assert.equal(dl.status, 200);
+    assert.match(dl.headers.get("content-type") || "", /application\/zip/);
+    const bytes = Buffer.from(await dl.arrayBuffer());
+    assert.ok(bytes.length > 100, `zip too small: ${bytes.length}`);
+    assert.deepEqual([...bytes.slice(0, 2)], [0x50, 0x4b], "not a zip");
+
+    // Unknown deliverable -> 404; traversal attempt stays confined.
+    assert.equal((await api("/api/conjure/download?dir=nope", { headers })).status, 404);
+    assert.notEqual((await api("/api/conjure/download?dir=..%2F..%2Fdata", { headers })).status, 500);
+
+    // The manifest recorded the run; refine applies a follow-up change through the same engine.
+    const refine = await api("/api/conjure/refine", { method: "POST", headers: { ...headers, "content-type": "application/json", "x-1mind": "1" }, body: JSON.stringify({ dir, change: "add a reset button", mock: true }) });
+    assert.equal(refine.status, 202);
+    const rJob = await refine.json();
+    let rDone = null;
+    for (let i = 0; i < 100 && !rDone; i++) {
+      await sleep(150);
+      const j = await (await api(`/api/jobs/${rJob.id}`, { headers })).json();
+      if (j.status !== "running") rDone = j;
+    }
+    assert.ok(rDone?.status === "ok", `refine job: ${JSON.stringify(rDone?.result)}`);
+
+    // Clean up the conjured workspace this test created (it lives in the repo tree).
+    fs.rmSync(path.join(ROOT, "workspace", "conjured", dir), { recursive: true, force: true });
+  } finally {
+    await stop();
+  }
+});
