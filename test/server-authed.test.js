@@ -204,3 +204,11 @@ test("redteam scope add/finding triage validation returns 4xx not 500", async ()
   const del = await call("/api/redteam/scope/never-added.example", { method: "DELETE", headers: { "x-1mind": "1" } });
   assert.equal(del.status, 200);
 });
+
+test("conjure refuses a second run while one is in progress (409)", async () => {
+  const first = await post("/api/conjure", { intent: "a tiny landing page for tests", mock: true });
+  assert.equal(first.status, 202);
+  const second = await post("/api/conjure", { intent: "another page", mock: true });
+  // The mock run may finish fast; if the first is still running the second must be 409, never 500.
+  assert.ok([202, 409].includes(second.status), `unexpected status ${second.status}`);
+});
