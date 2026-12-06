@@ -182,7 +182,10 @@ route("POST", "/api/sync", async () => {
   audit("github.sync");
   return { repos: (await listRepos({ fresh: true })).length };
 });
-route("GET", "/api/repos/:name", async ({ name }) => repoDetail(name));
+route("GET", "/api/repos/:name", async ({ name }) => {
+  if (!validRepo(name)) throw httpError(400, "bad repo");
+  return repoDetail(name);
+});
 route("POST", "/api/repos/:name/pull", async ({ name }) => {
   if (!validRepo(name)) throw httpError(400, "bad repo");
   return startJob({ kind: "pull", title: `Pull ${name}`, target: name }, (ctx) => pullRepo(name, ctx));

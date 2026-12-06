@@ -176,3 +176,22 @@ test("openclaw chat rejects bad agent, empty/over-long message and bad thread wi
 test("openclaw gateway op other than start/stop gets 400", async () => {
   for (const op of ["restart", "kill", "START"]) assert.equal((await post(`/api/openclaw/gateway/${op}`, {})).status, 400);
 });
+
+test("repo detail/pull/build and fleet reject invalid names/ops with 400", async () => {
+  for (const name of ["bad%20name", "a%2Fb", "-x%24"]) {
+    assert.equal((await call(`/api/repos/${name}`)).status, 400, `GET ${name}`);
+    assert.equal((await post(`/api/repos/${name}/pull`, {})).status, 400, `pull ${name}`);
+    assert.equal((await post(`/api/repos/${name}/build`, {})).status, 400, `build ${name}`);
+  }
+  assert.equal((await post("/api/fleet/nuke", {})).status, 400);
+});
+
+test("unknown job id gets 404", async () => {
+  assert.equal((await call("/api/jobs/does-not-exist")).status, 404);
+});
+
+test("redteam scan rejects unknown modules and bad repo targets", async () => {
+  assert.equal((await post("/api/redteam/scan", { module: "nope", target: "x" })).status, 400);
+  assert.equal((await post("/api/redteam/scan", { module: "secrets", target: ".." })).status, 400);
+  assert.equal((await post("/api/redteam/scan", { module: "surface", target: "unscoped.example" })).status, 403);
+});
