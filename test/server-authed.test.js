@@ -195,3 +195,12 @@ test("redteam scan rejects unknown modules and bad repo targets", async () => {
   assert.equal((await post("/api/redteam/scan", { module: "secrets", target: ".." })).status, 400);
   assert.equal((await post("/api/redteam/scan", { module: "surface", target: "unscoped.example" })).status, 403);
 });
+
+test("redteam scope add/finding triage validation returns 4xx not 500", async () => {
+  assert.equal((await post("/api/redteam/scope", { domain: "not a domain!", attestation: true })).status, 400);
+  assert.equal((await post("/api/redteam/scope", { domain: "example.com" })).status, 400);
+  assert.equal((await post("/api/redteam/findings/nope", { status: "bogus" })).status, 400);
+  assert.equal((await post("/api/redteam/findings/nope", { status: "resolved" })).status, 404);
+  const del = await call("/api/redteam/scope/never-added.example", { method: "DELETE", headers: { "x-1mind": "1" } });
+  assert.equal(del.status, 200);
+});
