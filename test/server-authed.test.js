@@ -147,3 +147,17 @@ for (const raw of ["null", "[1]", "42", '"str"']) {
     assert.equal(r.status, 400);
   });
 }
+
+const post = (p, obj) => call(p, { method: "POST", headers: { "x-1mind": "1", "content-type": "application/json" }, body: JSON.stringify(obj) });
+
+test("conjure rejects empty, whitespace and over-long intents with 400", async () => {
+  for (const intent of [undefined, "", "   ", "x".repeat(4001)]) {
+    assert.equal((await post("/api/conjure", { intent })).status, 400);
+  }
+});
+
+test("conjure refine rejects unknown or traversing deliverable dirs with 400", async () => {
+  for (const dir of [undefined, "", "nope-does-not-exist", "../etc", "..", ".hidden", "a/b", 42]) {
+    assert.equal((await post("/api/conjure/refine", { dir, change: "make it blue" })).status, 400);
+  }
+});
