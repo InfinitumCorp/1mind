@@ -32,3 +32,14 @@ test("readAudit skips a torn line and keeps the rest", () => {
   assert.equal(after.length, before + 2);
   assert.equal(after[0].action, "test.two");
 });
+
+test("readAudit returns newest first, honors limit, and audit returns the entry", () => {
+  const a = audit("_t.order.one", { n: 1 });
+  audit("_t.order.two", { n: 2 });
+  assert.equal(a.action, "_t.order.one");
+  assert.match(a.ts, /^\d{4}-\d{2}-\d{2}T/);
+  const two = readAudit(2);
+  assert.equal(two.length, 2);
+  assert.equal(two[0].action, "_t.order.two");
+  assert.equal(two[1].action, "_t.order.one");
+});
