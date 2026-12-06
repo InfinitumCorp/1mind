@@ -82,7 +82,15 @@ async function body(req) {
 }
 async function readJson(req) {
   const s = await body(req);
-  return s ? JSON.parse(s) : {};
+  if (!s) return {};
+  let v;
+  try {
+    v = JSON.parse(s);
+  } catch {
+    throw httpError(400, "invalid JSON body");
+  }
+  if (v === null || typeof v !== "object" || Array.isArray(v)) throw httpError(400, "JSON body must be an object");
+  return v;
 }
 
 const esc = (v) => String(v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);

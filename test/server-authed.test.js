@@ -104,7 +104,7 @@ test("unknown API routes 404 and unknown jobs 404", async () => {
 
 test("malformed JSON bodies do not crash the server", async () => {
   const r = await call("/api/redteam/scope", { method: "POST", headers: { "x-1mind": "1" }, body: "{not json" });
-  assert.ok(r.status >= 400 && r.status < 600);
+  assert.equal(r.status, 400);
   const again = await call("/api/jobs");
   assert.equal(again.status, 200);
 });
@@ -140,3 +140,10 @@ test("oversized request bodies are rejected with 413 and the server survives", a
   assert.equal(r.status, 413);
   assert.equal((await call("/api/jobs")).status, 200);
 });
+
+for (const raw of ["null", "[1]", "42", '"str"']) {
+  test(`non-object JSON body ${raw} gets 400, not 500`, async () => {
+    const r = await call("/api/redteam/scope", { method: "POST", headers: { "x-1mind": "1", "content-type": "application/json" }, body: raw });
+    assert.equal(r.status, 400);
+  });
+}
