@@ -161,3 +161,18 @@ test("conjure refine rejects unknown or traversing deliverable dirs with 400", a
     assert.equal((await post("/api/conjure/refine", { dir, change: "make it blue" })).status, 400);
   }
 });
+
+test("openclaw chat rejects bad agent, empty/over-long message and bad thread with 400", async () => {
+  const bad = [
+    { message: "" },
+    { message: "   " },
+    { message: "x".repeat(20001) },
+    { agent: "../evil", message: "hi" },
+    { message: "hi", thread: "bad thread!" },
+  ];
+  for (const b of bad) assert.equal((await post("/api/openclaw/chat", b)).status, 400, JSON.stringify(b).slice(0, 60));
+});
+
+test("openclaw gateway op other than start/stop gets 400", async () => {
+  for (const op of ["restart", "kill", "START"]) assert.equal((await post(`/api/openclaw/gateway/${op}`, {})).status, 400);
+});
