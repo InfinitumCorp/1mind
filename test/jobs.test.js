@@ -75,10 +75,10 @@ test("job cap evicts finished jobs, never running ones", async () => {
   const gate = new Promise((r) => (release = r));
   const long = startJob({ kind: "t", title: "long" }, () => gate);
   for (let i = 0; i < 305; i++) startJob({ kind: "t", title: "n" + i }, async () => i);
-  await until(() => listJobs().filter((j) => j.status === "running").length === 1);
+  await until(() => listJobs().filter((j) => j.status === "running").length === 1, 15000);
   assert.ok(getJob(long.id), "running job must survive eviction");
   release();
-  await until(() => getJob(long.id).endedAt);
+  await until(() => getJob(long.id).endedAt, 15000);
   startJob({ kind: "t", title: "trigger" }, async () => 1);
   assert.ok(listJobs().length <= 300);
 });

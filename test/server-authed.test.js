@@ -42,6 +42,9 @@ before(async () => {
       ONEMIND_TOKEN: SECRET,
       CID_CLIENT_ID: "",
       CID_OWNERS: "someone",
+      SEARXNG_URL: "",
+      YANDEX_SEARCH_API_KEY: "",
+      BRAVE_SEARCH_API_KEY: "",
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -211,4 +214,12 @@ test("conjure refuses a second run while one is in progress (409)", async () => 
   const second = await post("/api/conjure", { intent: "another page", mock: true });
   // The mock run may finish fast; if the first is still running the second must be 409, never 500.
   assert.ok([202, 409].includes(second.status), `unexpected status ${second.status}`);
+});
+
+test("search routes report not-configured (503) and status, never 500", async () => {
+  const st = await call("/api/search");
+  assert.equal(st.status, 200);
+  assert.equal((await st.json()).connected, false);
+  assert.equal((await post("/api/search", { query: "hello" })).status, 503);
+  assert.equal((await post("/api/search", {})).status, 503);
 });
