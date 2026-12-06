@@ -130,3 +130,13 @@ test("an authenticated session can read the audit log", async () => {
   const r = await call("/api/audit");
   assert.equal(r.status, 200);
 });
+
+test("oversized request bodies are rejected with 413 and the server survives", async () => {
+  const r = await call("/api/redteam/scope", {
+    method: "POST",
+    headers: { "x-1mind": "1", "content-type": "application/json" },
+    body: JSON.stringify({ domain: "a".repeat(70000) }),
+  });
+  assert.equal(r.status, 413);
+  assert.equal((await call("/api/jobs")).status, 200);
+});

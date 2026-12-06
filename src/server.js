@@ -69,12 +69,16 @@ const SEC_HEADERS = {
 const json = (res, status, data) => res.writeHead(status, { "content-type": "application/json", ...SEC_HEADERS }).end(JSON.stringify(data));
 
 async function body(req) {
-  let s = "";
+  // Collect raw bytes and decode once: decoding per chunk corrupts multi-byte
+  // UTF-8 characters that straddle a chunk boundary.
+  const chunks = [];
+  let n = 0;
   for await (const c of req) {
-    s += c;
-    if (s.length > 65536) throw new Error("body too large");
+    n += c.length;
+    if (n > 65536) throw Object.assign(new Error("body too large"), { status: 413 });
+    chunks.push(c);
   }
-  return s;
+  return Buffer.concat(chunks).toString("utf8");
 }
 async function readJson(req) {
   const s = await body(req);
