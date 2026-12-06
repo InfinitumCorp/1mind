@@ -1,0 +1,132 @@
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import net from "node:net";
+import { fileURLToPath } from "node:url";
+
+const SERVER = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "src", "server.js");
+const SECRET = "test-secret-authed";
+let child;
+let base;
+
+const freePort = () =>
+  new Promise((resolve) => {
+    const s = net.createServer().listen(0, "127.0.0.1", () => {
+      const { port } = s.address();
+      s.close(() => resolve(port));
+    });
+  });
+
+// Mirrors the server's session cookie format: b64(cid).b64(owner).exp.hmac
+const b64 = (s) => Buffer.from(s).toString("base64url");
+const cookie = ({ cid = "cid-1", owner = "someone", exp = Math.floor(Date.now() / 1000) + 600, secret = SECRET } = {}) => {
+  const v = `${b64(cid)}.${b64(owner)}.${exp}`;
+  const mac = crypto.createHmac("sha256", secret).update(`1mind-session-v2|${v}`).digest("base64url");
+  return `onemind=${v}.${mac}`;
+};
+
+before(async () => {
+  const port = await freePort();
+  const preview = await freePort();
+  base = `http://127.0.0.1:${port}`;
+  child = spawn(process.execPath, [SERVER], {
+    env: {
+      ...process.env,
+      PORT: String(port),
+      PREVIEW_PORT: String(preview),
+      ONEMIND_DATA: fs.mkdtempSync(path.join(os.tmpdir(), "1mind-srv2-")),
+      ONEMIND_TOKEN: SECRET,
+      CID_CLIENT_ID: "",
+      CID_OWNERS: "someone",
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  await new Promise((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error("server did not start")), 15000);
+    child.stdout.on("data", (d) => {
+      if (String(d).includes("1MIND online")) {
+        clearTimeout(t);
+        resolve();
+      }
+    });
+    child.on("exit", (c) => reject(new Error(`server exited ${c}`)));
+  });
+});
+
+after(() => child?.kill());
+
+const call = (p, { method = "GET", headers = {}, body, c = cookie() } = {}) =>
+  fetch(base + p, { method, redirect: "manual", headers: { cookie: c, ...headers }, body });
+
+test("a validly signed session reaches the API", async () => {
+  const r = await call("/api/jobs");
+  assert.equal(r.status, 200);
+  assert.equal(typeof (await r.json()), "object");
+});
+
+test("a session signed with the wrong secret is rejected", async () => {
+  const r = await call("/api/jobs", { c: cookie({ secret: "other" }) });
+  assert.equal(r.status, 401);
+});
+
+test("an expired session is rejected", async () => {
+  const r = await call("/api/jobs", { c: cookie({ exp: Math.floor(Date.now() / 1000) - 5 }) });
+  assert.equal(r.status, 401);
+});
+
+test("a session for an owner no longer in CID_OWNERS is rejected", async () => {
+  const r = await call("/api/jobs", { c: cookie({ owner: "removed-owner" }) });
+  assert.equal(r.status, 401);
+});
+
+test("state-changing API calls need the x-1mind CSRF header", async () => {
+  const noHeader = await call("/api/jobs/nope/cancel", { method: "POST" });
+  assert.equal(noHeader.status, 403);
+  assert.deepEqual(await noHeader.json(), { error: "missing x-1mind header" });
+  const wrong = await call("/api/jobs/nope/cancel", { method: "POST", headers: { "x-1mind": "0" } });
+  assert.equal(wrong.status, 403);
+  const ok = await call("/api/jobs/nope/cancel", { method: "POST", headers: { "x-1mind": "1" } });
+  assert.equal(ok.status, 200);
+  assert.deepEqual(await ok.json(), { cancelled: false });
+});
+
+test("unknown API routes 404 and unknown jobs 404", async () => {
+  const none = await call("/api/does-not-exist");
+  assert.equal(none.status, 404);
+  assert.deepEqual(await none.json(), { error: "no route" });
+  const job = await call("/api/jobs/missing");
+  assert.equal(job.status, 404);
+});
+
+test("malformed JSON bodies do not crash the server", async () => {
+  const r = await call("/api/redteam/scope", { method: "POST", headers: { "x-1mind": "1" }, body: "{not json" });
+  assert.ok(r.status >= 400 && r.status < 600);
+  const again = await call("/api/jobs");
+  assert.equal(again.status, 200);
+});
+
+test("redteam scope refuses a domain without attestation over HTTP", async () => {
+  const r = await call("/api/redteam/scope", {
+    method: "POST",
+    headers: { "x-1mind": "1", "content-type": "application/json" },
+    body: JSON.stringify({ domain: "example.com" }),
+  });
+  assert.ok(r.status >= 400);
+  const scope = await (await call("/api/redteam")).json();
+  assert.equal(JSON.stringify(scope.scope).includes("example.com"), false);
+});
+
+test("API responses carry security headers", async () => {
+  const r = await call("/api/jobs");
+  assert.equal(r.headers.get("x-content-type-options"), "nosniff");
+  assert.equal(r.headers.get("x-frame-options"), "DENY");
+});
+
+test("an authenticated session can read the audit log", async () => {
+  const r = await call("/api/audit");
+  assert.equal(r.status, 200);
+});
