@@ -38,7 +38,13 @@ export function startJob({ kind, title, target }, fn) {
     controller: new AbortController(),
   };
   jobs.set(job.id, job);
-  if (jobs.size > MAX_JOBS) jobs.delete(jobs.keys().next().value);
+  if (jobs.size > MAX_JOBS) {
+    // Evict the oldest finished jobs; never drop one that is still running.
+    for (const [id, j] of jobs) {
+      if (jobs.size <= MAX_JOBS) break;
+      if (j.status !== "running") jobs.delete(id);
+    }
+  }
   audit("job.start", { job: job.id, kind, title, target });
 
   const log = (line, level = "info") => {

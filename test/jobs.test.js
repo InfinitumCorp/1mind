@@ -69,3 +69,16 @@ test("productFor maps known repos and falls back to unassigned", () => {
   for (const [repo, p] of Object.entries(PRODUCTS)) assert.ok(ids.has(p.division), `${repo} has unknown division`);
   for (const r of EXCLUDED) assert.equal(PRODUCTS[r], undefined);
 });
+
+test("job cap evicts finished jobs, never running ones", async () => {
+  let release;
+  const gate = new Promise((r) => (release = r));
+  const long = startJob({ kind: "t", title: "long" }, () => gate);
+  for (let i = 0; i < 305; i++) startJob({ kind: "t", title: "n" + i }, async () => i);
+  await until(() => listJobs().filter((j) => j.status === "running").length === 1);
+  assert.ok(getJob(long.id), "running job must survive eviction");
+  release();
+  await until(() => getJob(long.id).endedAt);
+  startJob({ kind: "t", title: "trigger" }, async () => 1);
+  assert.ok(listJobs().length <= 300);
+});
