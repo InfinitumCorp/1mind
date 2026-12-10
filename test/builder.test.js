@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { exec } from "../src/lib/jobs.js";
-import { detect, findComponents, classifyFiles, resolveBin, scriptSteps, plan, buildEnv, withoutSecrets, buildOrder, installStep, buildRepo, buildState, isSideEffect } from "../src/lib/builder.js";
+import { detect, findComponents, classifyFiles, resolveBin, scriptSteps, plan, buildEnv, withoutSecrets, buildOrder, installStep, buildRepo, buildState, isSideEffect, buildSteps } from "../src/lib/builder.js";
 import { repoDir } from "../src/lib/github.js";
 
 function tree(files) {
@@ -195,7 +195,25 @@ test("a build script's migration and deploy steps are dropped, the rest still ru
   assert.equal(warnings.length, 3);
 });
 
-test("a side effect inside shell syntax that cannot be split is warned about", () => {
-  const { warnings } = scriptSteps("vite build; prisma migrate deploy", { dir: withVite() });
-  assert.match(warnings[0], /side-effect step/);
+test("a side effect inside shell syntax that cannot be split stops the script from running", () => {
+  for (const script of ["vite build; prisma migrate deploy", 'vite build && wrangler deploy --message "ship"', "(cd web && wrangler deploy)", "vite build || npm run deploy"]) {
+    const { steps, blocked } = scriptSteps(script, { dir: withVite() });
+    assert.deepEqual(steps, [], script);
+    assert.match(blocked, /side-effect step/, script);
+  }
+  const clean = scriptSteps('vite build; echo "done"', { dir: withVite() });
+  assert.deepEqual(clean.steps, [["npm", ["run", "build"]]]);
+  assert.equal(clean.blocked, undefined);
+});
+
+test("prebuild and postbuild run around the build, without their deploys", () => {
+  const dir = withVite();
+  const r = buildSteps({ prebuild: "node scripts/gen.mjs", build: "vite build", postbuild: "node scripts/copy.mjs && wrangler deploy" }, { dir });
+  assert.deepEqual(r.steps, [["node", ["scripts/gen.mjs"]], ["node", ["node_modules/vite/bin/vite.js", "build"]], ["node", ["scripts/copy.mjs"]]]);
+  assert.equal(r.warnings.length, 1);
+  // Through `npm run build` the hooks run by themselves: not listed twice, and a deploy in one blocks it.
+  assert.deepEqual(buildSteps({ prebuild: "node scripts/gen.mjs", build: "vite build; echo ok" }, { dir }).steps, [["npm", ["run", "build"]]]);
+  const blocked = buildSteps({ build: "vite build; echo ok", postbuild: "wrangler deploy" }, { dir });
+  assert.deepEqual(blocked.steps, []);
+  assert.match(blocked.blocked, /pre\/post hook/);
 });

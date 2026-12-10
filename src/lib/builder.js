@@ -164,13 +164,15 @@ export function resolveBin(dir, name, roots = [dir]) {
  * - `a && b` runs as separate steps, so a side-effect segment (`npm run db:migrate`) can be dropped.
  * - Local binaries (vite, tsc) run as `node <bin.js>`: no shell, no `.cmd` shim, works on Windows.
  * - `node wrapper.mjs vite build` (the app-builder env wrapper) has its `vite` rewritten the same way.
- * Scripts with shell syntax beyond `&&` fall back to `<pm> run <name>`.
+ * Scripts with shell syntax beyond `&&` fall back to `<pm> run <name>` (`viaPm`), unless they
+ * contain a side effect: that can't be cut out, so the script is not run at all (`blocked`).
  */
 export function scriptSteps(script, { pm = "npm", name = "build", dir = ".", roots } = {}) {
   const warnings = [];
   const fallback = () => {
-    if (script.split(/&&|\|\||[;|]/).some(isSideEffect)) warnings.push(`"${name}" contains a side-effect step but uses shell syntax 1MIND cannot split; running it as-is`);
-    return { steps: [[pm, ["run", name]]], warnings };
+    const effect = script.split(/&&|\|\||[;|\n]/).map((s) => s.trim()).find(isSideEffect);
+    if (effect) return { steps: [], warnings, blocked: `"${name}" not run: it has a side-effect step ("${effect}") inside shell syntax 1MIND cannot split` };
+    return { steps: [[pm, ["run", name]]], warnings, viaPm: true };
   };
   if (/[|;<>`$"'()]/.test(script.replace(/&&/g, "")) || /\|\|/.test(script)) return fallback();
   const steps = [];
@@ -198,6 +200,24 @@ export function scriptSteps(script, { pm = "npm", name = "build", dir = ".", roo
     else return fallback();
   }
   return { steps, warnings };
+}
+
+/**
+ * The build script with its `prebuild` / `postbuild` hooks, as the package manager would run
+ * them. Running the steps directly would otherwise skip the hooks (code generation, usually).
+ */
+export function buildSteps(scripts, opts = {}) {
+  const [pre, main, post] = ["prebuild", "build", "postbuild"].map((name) => (scripts[name] ? scriptSteps(scripts[name], { ...opts, name }) : null));
+  const parts = [pre, main, post].filter(Boolean);
+  const blocked = parts.find((p) => p.blocked)?.blocked;
+  if (blocked) return { steps: [], warnings: parts.flatMap((p) => p.warnings), blocked };
+  // `<pm> run build` runs the hooks itself, side effects and all; run them here only if they are clean.
+  if (main.viaPm) {
+    const effect = [pre, post].flatMap((p) => p?.warnings ?? [])[0];
+    if (effect) return { steps: [], warnings: [], blocked: `"build" not run: its pre/post hook has a side effect (${effect}) that "${opts.pm || "npm"} run build" would execute` };
+    return main;
+  }
+  return { steps: parts.flatMap((p) => p.steps), warnings: parts.flatMap((p) => p.warnings) };
 }
 
 export function installStep(t) {
@@ -295,8 +315,9 @@ async function buildComponent(dir, t, { exec, log, env }) {
       await run(...installStep(t));
       let result = { status: "ok", warnings };
       if (t.scripts.build) {
-        const s = scriptSteps(t.scripts.build, { pm: t.pm, dir });
+        const s = buildSteps(t.scripts, { pm: t.pm, dir });
         warnings.push(...s.warnings);
+        if (s.blocked) throw new Error(s.blocked);
         for (const [c, a] of s.steps) await run(c, a);
       } else if (t.workspace && t.pm === "pnpm") {
         result = await buildPnpmWorkspace(dir, { exec, log, env, warnings });
@@ -352,13 +373,13 @@ async function buildPnpmWorkspace(root, { exec, log, env, warnings }) {
   const packages = [];
   const members = pkgs.filter((p) => p.path && path.resolve(p.path) !== path.resolve(root)).map((p) => ({ path: p.path, pkg: readJson(path.join(p.path, "package.json")) }));
   for (const p of buildOrder(members)) {
-    const script = p.pkg?.scripts?.build;
-    if (!script) continue;
+    if (!p.pkg?.scripts?.build) continue;
     const rel = path.relative(root, p.path).split(path.sep).join("/");
     log(`── ${rel}`);
-    const s = scriptSteps(script, { pm: "pnpm", dir: p.path, roots: [p.path, root] });
+    const s = buildSteps(p.pkg.scripts, { pm: "pnpm", dir: p.path, roots: [p.path, root] });
     warnings.push(...s.warnings.map((w) => `${rel}: ${w}`));
     try {
+      if (s.blocked) throw new Error(s.blocked);
       for (const [c, a] of s.steps) await exec(c, a, { cwd: p.path, log, env });
       packages.push({ path: rel, status: "ok" });
     } catch (e) {
