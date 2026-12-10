@@ -59,8 +59,13 @@ function commitFindings(module, target, fresh) {
   const prior = new Map(all.filter((f) => f.module === module && f.target === target).map((f) => [f.key, f]));
   const kept = all.filter((f) => !(f.module === module && f.target === target));
   const now = new Date().toISOString();
+  const seen = new Map();
   for (const f of fresh) {
-    const key = crypto.createHash("sha1").update(`${module}|${target}|${f.title}|${f.location || ""}`).digest("hex").slice(0, 12);
+    const hash = crypto.createHash("sha1").update(`${module}|${target}|${f.title}|${f.location || ""}`).digest("hex").slice(0, 12);
+    // Two alerts can share a title and file (code scanning); each needs its own id to be triaged.
+    const n = (seen.get(hash) || 0) + 1;
+    seen.set(hash, n);
+    const key = n > 1 ? `${hash}-${n}` : hash;
     const old = prior.get(key);
     kept.push({ id: key, key, module, target, firstSeen: old?.firstSeen || now, lastSeen: now, status: old?.status || "open", ...f });
   }
@@ -143,12 +148,33 @@ export async function scanSecrets(repo, { exec, log }) {
 
 /* ---------- module: dependency vulnerabilities ---------- */
 
-export async function scanDeps(repo, { exec, log }) {
+/**
+ * True when a GitHub API result means "could not check" (network, rate limit, 5xx) rather than an
+ * answer. A 403/404/410/451 is an answer: the feature is off, or the branch is not protected.
+ * A scan that could not check must not replace earlier findings with its empty result.
+ */
+export const unanswered = (r) => Boolean(r?.error) && (!/HTTP (403|404|410|451)/.test(r.error) || /rate limit/i.test(r.error));
+
+const GITHUB = { api, owner, listRepos };
+
+/** The JSON report of `npm audit` / `pnpm audit`. Throws when the audit itself did not run. */
+export function auditReport(tool, stdout) {
+  let j;
+  try {
+    j = JSON.parse(stdout);
+  } catch {
+    throw new Error(`${tool} audit returned no JSON; earlier findings kept`);
+  }
+  if (j?.error || !(j?.vulnerabilities || j?.advisories)) throw new Error(`${tool} audit failed: ${j?.error?.summary || j?.error?.message || j?.message || "no report"}; earlier findings kept`);
+  return j;
+}
+
+export async function scanDeps(repo, { exec, log }, gh = GITHUB) {
   const dir = repoDir(repo);
   if (!fs.existsSync(path.join(dir, ".git"))) throw new Error(`${repo} is not pulled; pull it first`);
   const out = [];
-  const o = await owner();
-  const alerts = await api(`repos/${o}/${repo}/dependabot/alerts?state=open&per_page=100`);
+  const o = await gh.owner();
+  const alerts = await gh.api(`repos/${o}/${repo}/dependabot/alerts?state=open&per_page=100`);
   if (Array.isArray(alerts)) {
     for (const a of alerts) {
       const sev = (a.security_advisory?.severity || "medium").toLowerCase();
@@ -165,25 +191,21 @@ export async function scanDeps(repo, { exec, log }) {
     log(`dependabot unavailable (${alerts?.error || "disabled"}); falling back to local audit`);
     if (fs.existsSync(path.join(dir, "package-lock.json"))) {
       const r = await exec("npm", ["audit", "--json", "--omit=dev"], { cwd: dir, capture: true, quiet: true, allowFail: true });
-      try {
-        const j = JSON.parse(r.stdout);
-        for (const [name, v] of Object.entries(j.vulnerabilities || {})) {
-          out.push({ severity: SEVERITIES.includes(v.severity) ? v.severity : "medium", title: `${name}: vulnerable dependency`, location: "package-lock.json", detail: `range ${v.range}; fix ${v.fixAvailable ? "available" : "not available"}` });
-        }
-      } catch {
-        log("npm audit returned no JSON", "stderr");
+      const j = auditReport("npm", r.stdout);
+      for (const [name, v] of Object.entries(j.vulnerabilities || {})) {
+        // npm says "moderate" where 1MIND (and Dependabot) say "medium".
+        const sev = v.severity === "moderate" ? "medium" : v.severity;
+        out.push({ severity: SEVERITIES.includes(sev) ? sev : "medium", title: `${name}: vulnerable dependency`, location: "package-lock.json", detail: `range ${v.range}; fix ${v.fixAvailable ? "available" : "not available"}` });
       }
     } else if (fs.existsSync(path.join(dir, "pnpm-lock.yaml"))) {
       const r = await exec("pnpm", ["audit", "--json", "--prod"], { cwd: dir, capture: true, quiet: true, allowFail: true });
-      try {
-        const j = JSON.parse(r.stdout);
-        for (const a of Object.values(j.advisories || {})) {
-          out.push({ severity: SEVERITIES.includes(a.severity) ? a.severity : "medium", title: `${a.module_name}: ${a.title}`, location: "pnpm-lock.yaml", detail: `patched ${a.patched_versions}`, url: a.url });
-        }
-      } catch {
-        log("pnpm audit returned no JSON", "stderr");
+      const j = auditReport("pnpm", r.stdout);
+      for (const a of Object.values(j.advisories || {})) {
+        const sev = a.severity === "moderate" ? "medium" : a.severity;
+        out.push({ severity: SEVERITIES.includes(sev) ? sev : "medium", title: `${a.module_name}: ${a.title}`, location: "pnpm-lock.yaml", detail: `patched ${a.patched_versions}`, url: a.url });
       }
-    } else log("no lockfile to audit");
+    } else if (unanswered(alerts)) throw new Error(`could not reach Dependabot and there is no lockfile to audit; earlier findings kept`);
+    else log("no lockfile to audit");
   }
   const n = commitFindings("deps", repo, out);
   log(`${n} finding(s)`);
@@ -192,21 +214,26 @@ export async function scanDeps(repo, { exec, log }) {
 
 /* ---------- module: repository posture ---------- */
 
-export async function scanPosture({ log, signal }) {
-  const repos = await listRepos({ fresh: true });
-  const o = await owner();
+export async function scanPosture({ log, signal }, gh = GITHUB) {
+  const repos = await gh.listRepos({ fresh: true });
+  const o = await gh.owner();
   let total = 0;
   for (const r of repos) {
     if (signal?.aborted) throw new Error("cancelled");
     if (r.archived) continue;
     const out = [];
     if (!r.private) out.push({ severity: "medium", title: "Repository is public", detail: "Confirm this product is meant to be public." });
-    const prot = await api(`repos/${o}/${r.name}/branches/${r.defaultBranch}/protection`);
+    const prot = await gh.api(`repos/${o}/${r.name}/branches/${r.defaultBranch}/protection`);
     if (prot?.error) out.push({ severity: "low", title: `Default branch '${r.defaultBranch}' is unprotected`, detail: "No branch protection: force-push and direct pushes allowed." });
-    const sa = await api(`repos/${o}/${r.name}/secret-scanning/alerts?state=open&per_page=100`);
+    const sa = await gh.api(`repos/${o}/${r.name}/secret-scanning/alerts?state=open&per_page=100`);
     if (Array.isArray(sa)) for (const a of sa) out.push({ severity: "critical", title: `GitHub secret scanning: ${a.secret_type_display_name || a.secret_type}`, location: a.html_url, url: a.html_url });
-    const cs = await api(`repos/${o}/${r.name}/code-scanning/alerts?state=open&per_page=100`);
+    const cs = await gh.api(`repos/${o}/${r.name}/code-scanning/alerts?state=open&per_page=100`);
     if (Array.isArray(cs)) for (const a of cs) out.push({ severity: (a.rule?.security_severity_level || "medium").toLowerCase(), title: `Code scanning: ${a.rule?.description}`, location: a.most_recent_instance?.location?.path, url: a.html_url });
+    const failed = [prot, sa, cs].find(unanswered);
+    if (failed) {
+      log(`${r.name}: could not check (${failed.error}); earlier findings kept`, "stderr");
+      continue;
+    }
     total += commitFindings("posture", r.name, out);
     log(`${r.name}: ${out.length} finding(s)`);
   }
@@ -237,6 +264,20 @@ const EXPOSURES = [
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+/**
+ * A DNS lookup that tells "no such record" ([]) apart from "the lookup failed" (null), so a
+ * resolver timeout is not reported as a missing SPF record.
+ */
+export async function records(lookup, name, log = () => {}) {
+  try {
+    return await lookup(name);
+  } catch (e) {
+    if (e.code === "ENOTFOUND" || e.code === "ENODATA") return [];
+    log(`dns lookup for ${name} failed: ${e.code || e.message}`, "stderr");
+    return null;
+  }
+}
+
 function certInfo(host, signal) {
   return new Promise((resolve) => {
     const sock = tls.connect({ host, port: 443, servername: host, timeout: 8000, rejectUnauthorized: false, signal }, () => {
@@ -263,19 +304,19 @@ export async function scanSurface(domain, { log, signal }) {
   assertDomainInScope(domain);
   const out = [];
   try {
-    const a = await dns.resolve4(domain).catch(() => []);
-    const aaaa = await dns.resolve6(domain).catch(() => []);
-    const cname = await dns.resolveCname(domain).catch(() => []);
-    log(`dns A=${a.join(",") || "-"} AAAA=${aaaa.length} CNAME=${cname.join(",") || "-"}`);
-    noteGeo(log, { domain, ips: [...a, ...aaaa] });
-    if (!a.length && !aaaa.length && !cname.length) out.push({ severity: "info", title: "Domain does not resolve" });
-    const txt = await dns.resolveTxt(domain).catch(() => []);
-    const flat = txt.map((t) => t.join(""));
-    if (!flat.some((t) => t.startsWith("v=spf1"))) out.push({ severity: "low", title: "No SPF record", detail: "Domain can be spoofed in email." });
-    const dmarc = await dns.resolveTxt(`_dmarc.${domain}`).catch(() => []);
-    if (!dmarc.length) out.push({ severity: "low", title: "No DMARC record", detail: "Add _dmarc TXT with p=quarantine or p=reject." });
-    const caa = await dns.resolveCaa(domain).catch(() => []);
-    if (!caa.length) out.push({ severity: "info", title: "No CAA record", detail: "Any CA can issue certificates for this domain." });
+    const q = (fn, name = domain) => records((n) => dns[fn](n), name, log);
+    const a = await q("resolve4");
+    const aaaa = await q("resolve6");
+    const cname = await q("resolveCname");
+    log(`dns A=${a?.join(",") || "-"} AAAA=${aaaa?.length ?? "-"} CNAME=${cname?.join(",") || "-"}`);
+    noteGeo(log, { domain, ips: [...(a ?? []), ...(aaaa ?? [])] });
+    if (a?.length === 0 && aaaa?.length === 0 && cname?.length === 0) out.push({ severity: "info", title: "Domain does not resolve" });
+    const txt = await q("resolveTxt");
+    if (txt && !txt.some((t) => t.join("").startsWith("v=spf1"))) out.push({ severity: "low", title: "No SPF record", detail: "Domain can be spoofed in email." });
+    const dmarc = await q("resolveTxt", `_dmarc.${domain}`);
+    if (dmarc?.length === 0) out.push({ severity: "low", title: "No DMARC record", detail: "Add _dmarc TXT with p=quarantine or p=reject." });
+    const caa = await q("resolveCaa");
+    if (caa?.length === 0) out.push({ severity: "info", title: "No CAA record", detail: "Any CA can issue certificates for this domain." });
   } catch (e) {
     log(`dns error ${e.message}`, "stderr");
   }
