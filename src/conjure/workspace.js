@@ -26,6 +26,8 @@ export class Workspace {
     }
     // Reject Windows separators on every host so a model path cannot hide as a literal filename.
     if (relPath.includes("\\")) throw new WorkspaceError(`path escapes the workspace: ${relPath}`);
+    // On NTFS "name:stream" writes into the file "name", sidestepping checks on the name.
+    if (relPath.includes(":")) throw new WorkspaceError(`path must not contain ":": ${relPath}`);
     const target = path.resolve(this.root, relPath);
     const rel = path.relative(this.root, target);
     if (rel === "" || rel === ".." || rel.startsWith(".." + path.sep) || path.isAbsolute(rel)) {

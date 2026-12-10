@@ -1,6 +1,8 @@
 // Verifier: deterministic checks run against the conjured workspace.
 // Failures are fed back to the model so it can repair its own output.
 import { spawn } from "node:child_process";
+import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 
 function nodeCheck(file, root) {
@@ -37,8 +39,13 @@ function checkHtml(src) {
 
 const EXTERNAL = /^(?:[a-z][a-z0-9+.-]*:|\/\/|#|$)/i; // http:, data:, mailto:, //cdn, #anchor, empty
 
-/** Local references in an HTML file: src/href attributes plus url(...) in inline styles. */
-function htmlRefs(src) {
+/** The document without HTML comments. A "<!--" inside a script is script text, not a comment. */
+const stripComments = (src) => src.replace(/(<script\b[^>]*>[\s\S]*?<\/script>)|<!--[\s\S]*?-->/gi, (_, script) => script ?? "");
+
+/** Local references in an HTML file: src/href attributes of real markup. */
+function htmlRefs(html) {
+  // Script bodies build markup from strings ('<a href="/item/' + id); those are not file links.
+  const src = stripComments(html).replace(/(<script\b[^>]*>)[\s\S]*?(<\/script>)/gi, "$1$2");
   const refs = [];
   const attr = /<(?:script|link|img|a|source|iframe|audio|video|track|embed|use|image)\b[^>]*?\s(?:src|href|xlink:href)\s*=\s*(["'])(.*?)\1/gi;
   let m;
@@ -106,14 +113,30 @@ function checkCss(src) {
 function extractInlineScripts(src) {
   const scripts = [];
   const re = /<script\b([^>]*)>([\s\S]*?)<\/script>/gi;
+  const markup = stripComments(src);
   let m;
-  while ((m = re.exec(src))) {
+  while ((m = re.exec(markup))) {
     const attrs = m[1];
     if (/\bsrc\s*=/.test(attrs)) continue;
     if (/type\s*=\s*["'](?!module|text\/javascript)/i.test(attrs)) continue;
     scripts.push({ module: /type\s*=\s*["']module/i.test(attrs), code: m[2] });
   }
   return scripts;
+}
+
+/**
+ * Syntax-checks one inline script. The temp file lives outside the workspace, so it never counts
+ * against the deliverable's file cap and cannot be left behind inside it.
+ */
+async function checkScript({ code, module }, name) {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "conjure-check-"));
+  try {
+    const file = path.join(dir, `${name}.${module ? "mjs" : "cjs"}`);
+    await fs.writeFile(file, code, "utf8");
+    return await nodeCheck(file, dir);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
 }
 
 /**
@@ -168,17 +191,11 @@ export async function verifyWorkspace(workspace, expected = []) {
       results.push({ file: f, check: "links", ok: missing.length === 0, detail: missing.length ? `points to missing files: ${missing.join(", ")}` : "" });
       const scripts = extractInlineScripts(src);
       for (let i = 0; i < scripts.length; i++) {
-        const tmp = `.conjure-check/${path.basename(f)}.${i}.${scripts[i].module ? "mjs" : "js"}`;
-        await workspace.write(tmp, scripts[i].code);
-        const r = await nodeCheck(workspace.resolve(tmp), workspace.root);
+        const r = await checkScript(scripts[i], `${path.basename(f)}.${i}`);
         results.push({ file: `${f}#script${i + 1}`, check: "js-syntax", ...r });
       }
     }
   }
-
-  // Clean up temp check files.
-  const { rm } = await import("node:fs/promises");
-  await rm(path.join(workspace.root, ".conjure-check"), { recursive: true, force: true });
 
   return { ok: results.every((r) => r.ok), results };
 }
