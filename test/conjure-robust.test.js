@@ -114,3 +114,16 @@ test("a refine that fails or is cancelled part-way leaves the deliverable as it 
     await assert.rejects(fs.stat(path.join(made.workspace, "new")), { code: "ENOENT" });
   }
 });
+
+test("script type is read with or without quotes, and data-src is not src", async () => {
+  const check = async (body) => {
+    const ws = await new Workspace(await tmp()).init();
+    await ws.write("index.html", page(body));
+    return (await verifyWorkspace(ws)).results.filter((r) => !r.ok);
+  };
+  assert.deepEqual(await check('<script type=module>import "https://example.com/x.js"; await 1;</script>'), []);
+  assert.deepEqual(await check('<script type=application/ld+json>{"a": 1}</script><script type="importmap">{"imports":{}}</script>'), []);
+  assert.equal((await check('<script data-src="x">(</script>')).length, 1);
+  assert.equal((await check('<script data-type="x">(</script>')).length, 1);
+  assert.equal((await check('<script type="application/javascript">(</script>')).length, 1);
+});

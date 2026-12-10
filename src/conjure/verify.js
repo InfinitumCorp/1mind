@@ -110,6 +110,12 @@ function checkCss(src) {
   return problems;
 }
 
+/** The value of attribute `name` in a tag's attribute text, or null. "data-src" is not "src". */
+function attribute(attrs, name) {
+  const m = attrs.match(new RegExp(`(?:^|\\s|["'/])${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]*))`, "i"));
+  return m ? (m[1] ?? m[2] ?? m[3]) : null;
+}
+
 function extractInlineScripts(src) {
   const scripts = [];
   const re = /<script\b([^>]*)>([\s\S]*?)<\/script>/gi;
@@ -117,9 +123,11 @@ function extractInlineScripts(src) {
   let m;
   while ((m = re.exec(markup))) {
     const attrs = m[1];
-    if (/\bsrc\s*=/.test(attrs)) continue;
-    if (/type\s*=\s*["'](?!module|text\/javascript)/i.test(attrs)) continue;
-    scripts.push({ module: /type\s*=\s*["']module/i.test(attrs), code: m[2] });
+    if (attribute(attrs, "src") !== null) continue;
+    // Quotes are optional in HTML. Anything but JavaScript (JSON, import maps, templates) is data.
+    const type = (attribute(attrs, "type") ?? "").trim().toLowerCase();
+    if (type && !["module", "text/javascript", "application/javascript"].includes(type)) continue;
+    scripts.push({ module: type === "module", code: m[2] });
   }
   return scripts;
 }
