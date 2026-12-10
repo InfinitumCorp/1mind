@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { exec } from "../src/lib/jobs.js";
-import { detect, findComponents, classifyFiles, resolveBin, scriptSteps, plan, buildEnv, withoutSecrets } from "../src/lib/builder.js";
+import { detect, findComponents, classifyFiles, resolveBin, scriptSteps, plan, buildEnv, withoutSecrets, buildOrder, installStep } from "../src/lib/builder.js";
 
 function tree(files) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "1mind-build-"));
@@ -138,4 +138,20 @@ test("build processes do not inherit 1MIND's secrets", async () => {
   } finally {
     delete process.env.ONEMIND_TOKEN;
   }
+});
+
+test("workspace packages build after the workspace packages they depend on", () => {
+  const p = (name, dependencies = {}, devDependencies = {}) => ({ path: name, pkg: { name, dependencies, devDependencies } });
+  const members = [p("app", { ui: "workspace:*", react: "^19" }), p("docs"), p("ui", {}, { tokens: "workspace:*" }), p("tokens"), { path: "broken", pkg: null }];
+  assert.deepEqual(buildOrder(members).map((m) => m.path), ["tokens", "ui", "app", "docs", "broken"]);
+});
+
+test("a dependency cycle still builds every package once", () => {
+  const p = (name, dep) => ({ path: name, pkg: { name, dependencies: { [dep]: "*" } } });
+  assert.deepEqual(buildOrder([p("a", "b"), p("b", "a")]).map((m) => m.path), ["b", "a"]);
+});
+
+test("pnpm install is only frozen when there is a lockfile", () => {
+  assert.deepEqual(installStep({ pm: "pnpm", lock: true }), ["pnpm", ["install", "--frozen-lockfile"]]);
+  assert.deepEqual(installStep({ pm: "pnpm", lock: false }), ["pnpm", ["install", "--no-frozen-lockfile"]]);
 });

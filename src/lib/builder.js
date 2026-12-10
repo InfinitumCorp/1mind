@@ -150,8 +150,9 @@ export function scriptSteps(script, { pm = "npm", name = "build", dir = ".", roo
   return { steps, warnings };
 }
 
-function installStep(t) {
-  if (t.pm === "pnpm") return ["pnpm", ["install", "--frozen-lockfile"]];
+export function installStep(t) {
+  // --frozen-lockfile fails outright when there is no lockfile to hold to.
+  if (t.pm === "pnpm") return ["pnpm", ["install", t.lock ? "--frozen-lockfile" : "--no-frozen-lockfile"]];
   if (t.pm === "yarn") return ["yarn", ["install", "--frozen-lockfile"]];
   return t.lock ? ["npm", ["ci", "--no-audit", "--no-fund"]] : ["npm", ["install", "--no-audit", "--no-fund", "--no-package-lock"]];
 }
@@ -265,6 +266,26 @@ async function buildComponent(dir, t, { exec, log, env }) {
   }
 }
 
+/**
+ * Workspace packages ({ path, pkg }) with each one after the workspace packages it depends on,
+ * so a library is built before the app that imports its output. Otherwise keeps the given order;
+ * a dependency cycle is broken where it is met.
+ */
+export function buildOrder(packages) {
+  const byName = new Map(packages.filter((p) => p.pkg?.name).map((p) => [p.pkg.name, p]));
+  const seen = new Set();
+  const out = [];
+  const visit = (p) => {
+    if (seen.has(p)) return;
+    seen.add(p);
+    const deps = { ...p.pkg?.peerDependencies, ...p.pkg?.optionalDependencies, ...p.pkg?.devDependencies, ...p.pkg?.dependencies };
+    for (const name of Object.keys(deps)) if (byName.has(name)) visit(byName.get(name));
+    out.push(p);
+  };
+  packages.forEach(visit);
+  return out;
+}
+
 /** pnpm workspace: build each package separately so one broken package doesn't hide the rest. */
 async function buildPnpmWorkspace(root, { exec, log, env, warnings }) {
   const { stdout } = await exec("pnpm", ["-r", "ls", "--json", "--depth", "-1"], { cwd: root, capture: true, quiet: true, env });
@@ -273,9 +294,9 @@ async function buildPnpmWorkspace(root, { exec, log, env, warnings }) {
     pkgs = JSON.parse(stdout);
   } catch {}
   const packages = [];
-  for (const p of pkgs) {
-    if (!p.path || path.resolve(p.path) === path.resolve(root)) continue;
-    const script = readJson(path.join(p.path, "package.json"))?.scripts?.build;
+  const members = pkgs.filter((p) => p.path && path.resolve(p.path) !== path.resolve(root)).map((p) => ({ path: p.path, pkg: readJson(path.join(p.path, "package.json")) }));
+  for (const p of buildOrder(members)) {
+    const script = p.pkg?.scripts?.build;
     if (!script) continue;
     const rel = path.relative(root, p.path).split(path.sep).join("/");
     log(`── ${rel}`);
