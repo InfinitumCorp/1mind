@@ -6,7 +6,7 @@ import fsp from "node:fs/promises";
 import path from "node:path";
 import { ROOT, PORT, PREVIEW_PORT, CONJURED_DIR, accessToken, hasClaude, hasLiveModel, makeProvider } from "./config.js";
 import { applyGeoCli, settingsView, updateGeoRouting } from "./lib/geo.js";
-import { audit, readAudit } from "./lib/store.js";
+import { audit, readAudit, actingAs } from "./lib/store.js";
 import { startJob, listJobs, getJob, cancelJob } from "./lib/jobs.js";
 import { listRepos, repoDetail, pullRepo, validRepo, owner, invalidateRepos } from "./lib/github.js";
 import { buildRepo, buildState } from "./lib/builder.js";
@@ -70,7 +70,6 @@ const clientIp = (req) => {
   const real = String(req.headers["x-real-ip"] || "");
   return TRUST_PROXY && loopback && /^[0-9a-fA-F:.]{2,45}$/.test(real) ? real : peer;
 };
-const authed = (req) => Boolean(sessionCid(req));
 
 const SEC_HEADERS = {
   "x-content-type-options": "nosniff",
@@ -136,6 +135,9 @@ function conjureEvents(log) {
 
 /* ---------- overview ---------- */
 
+// The console prints every field of an audit entry; `by` is kept for the file on disk.
+const consoleAudit = (limit) => readAudit(limit).map(({ by, ...entry }) => entry);
+
 async function overview() {
   let repos = [];
   let ghError = null;
@@ -159,7 +161,7 @@ async function overview() {
     scope: rt.getScope(),
     jobs: listJobs().slice(0, 30),
     conjure: { live: hasLiveModel(), deliverables: (await deliverables()).length },
-    audit: readAudit(40),
+    audit: consoleAudit(40),
     now: new Date().toISOString(),
   };
 }
@@ -389,9 +391,48 @@ route("POST", "/api/search", async (_, b) => {
   }
 });
 
-route("GET", "/api/audit", async () => readAudit(500));
+route("GET", "/api/audit", async () => consoleAudit(500));
 route("GET", "/api/settings", async () => settingsView());
 route("POST", "/api/settings", async (_, b) => updateGeoRouting(b.geoRouting));
+
+/** Everything behind the sign-in. */
+async function signedIn(req, res, url, cid) {
+  if (url.pathname === "/api/conjure/download") {
+    const dir = conjuredDir(url.searchParams.get("dir"));
+    if (!dir || !fs.existsSync(dir)) return res.writeHead(404).end();
+    const zip = await zipDeliverable(dir);
+    audit("conjure.download", { dir: path.basename(dir) });
+    // zipDeliverable() returns { name, buffer, files }; the wire wants the bytes.
+    return res.writeHead(200, { "content-type": "application/zip", "content-disposition": `attachment; filename="${path.basename(dir)}.zip"`, ...SEC_HEADERS }).end(zip.buffer);
+  }
+
+  if (url.pathname.startsWith("/api/")) {
+    // CSRF: state-changing calls must carry the custom header (cookies are SameSite=Strict too).
+    if (req.method !== "GET" && req.headers["x-1mind"] !== "1") return json(res, 403, { error: "missing x-1mind header" });
+    if (url.pathname === "/api/scalvs" || url.pathname === "/api/predict" || url.pathname.startsWith("/api/predict/")) {
+      const handled = await assist(await toWebRequest(req), cid);
+      if (handled) {
+        audit(url.pathname === "/api/scalvs" ? "scalvs.ask" : "conjure.predict", { method: req.method, status: handled.status });
+        return void (await sendWebResponse(res, handled));
+      }
+    }
+    for (const r of routes) {
+      if (r.method !== req.method) continue;
+      const m = url.pathname.match(r.re);
+      if (!m) continue;
+      const b = req.method === "GET" ? {} : await readJson(req);
+      const out = await r.fn(m.groups || {}, b, req);
+      if (out && out.controller) {
+        const { controller, log, ...j } = out;
+        return json(res, 202, j);
+      }
+      return json(res, 200, out);
+    }
+    return json(res, 404, { error: "no route" });
+  }
+  if (req.method === "GET") return serveStatic(res, url.pathname);
+  res.writeHead(405).end();
+}
 
 const server = http.createServer(async (req, res) => {
   let url;
@@ -430,46 +471,12 @@ const server = http.createServer(async (req, res) => {
     }
     if (url.pathname === "/logout") return res.writeHead(303, { location: "/login", "set-cookie": `${COOKIE}=; Path=/; Max-Age=0` }).end();
     if (url.pathname === "/app.css") return serveStatic(res, "/app.css");
-    if (!authed(req)) {
+    const cid = sessionCid(req);
+    if (!cid) {
       if (url.pathname.startsWith("/api/")) return json(res, 401, { error: "unauthenticated" });
       return res.writeHead(303, { location: "/login" }).end();
     }
-
-    if (url.pathname === "/api/conjure/download") {
-      const dir = conjuredDir(url.searchParams.get("dir"));
-      if (!dir || !fs.existsSync(dir)) return res.writeHead(404).end();
-      const zip = await zipDeliverable(dir);
-      audit("conjure.download", { dir: path.basename(dir) });
-      // zipDeliverable() returns { name, buffer, files }; the wire wants the bytes.
-      return res.writeHead(200, { "content-type": "application/zip", "content-disposition": `attachment; filename="${path.basename(dir)}.zip"`, ...SEC_HEADERS }).end(zip.buffer);
-    }
-
-    if (url.pathname.startsWith("/api/")) {
-      // CSRF: state-changing calls must carry the custom header (cookies are SameSite=Strict too).
-      if (req.method !== "GET" && req.headers["x-1mind"] !== "1") return json(res, 403, { error: "missing x-1mind header" });
-      if (url.pathname === "/api/scalvs" || url.pathname === "/api/predict" || url.pathname.startsWith("/api/predict/")) {
-        const handled = await assist(await toWebRequest(req), sessionCid(req));
-        if (handled) {
-          audit(url.pathname === "/api/scalvs" ? "scalvs.ask" : "conjure.predict", { method: req.method, status: handled.status });
-          return void (await sendWebResponse(res, handled));
-        }
-      }
-      for (const r of routes) {
-        if (r.method !== req.method) continue;
-        const m = url.pathname.match(r.re);
-        if (!m) continue;
-        const b = req.method === "GET" ? {} : await readJson(req);
-        const out = await r.fn(m.groups || {}, b, req);
-        if (out && out.controller) {
-          const { controller, log, ...j } = out;
-          return json(res, 202, j);
-        }
-        return json(res, 200, out);
-      }
-      return json(res, 404, { error: "no route" });
-    }
-    if (req.method === "GET") return serveStatic(res, url.pathname);
-    res.writeHead(405).end();
+    await actingAs(cid, () => signedIn(req, res, url, cid));
   } catch (e) {
     const status = e.status || 500;
     if (status === 500) console.error(e);

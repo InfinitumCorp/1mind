@@ -118,7 +118,7 @@ test("a taken main port exits with a clear message, not a raw stack", async () =
 });
 
 test("the running server gates, parses, and reports errors per contract", async () => {
-  const { port, stop } = await bootServer();
+  const { port, stop, dataDir } = await bootServer();
   const api = (p, init) => fetch(`http://127.0.0.1:${port}${p}`, init);
   const headers = { cookie: sessionCookie("test-token") };
   try {
@@ -209,6 +209,17 @@ test("the running server gates, parses, and reports errors per contract", async 
       if (j.status !== "running") rDone = j;
     }
     assert.ok(rDone?.status === "ok", `refine job: ${JSON.stringify(rDone?.result)}`);
+
+    // The audit file says who did each thing, a job's end included. The console's view is unchanged.
+    const records = fs.readFileSync(path.join(dataDir, "audit.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    for (const action of ["scope.add", "scope.remove", "job.start", "job.end", "conjure.download"]) {
+      const mine = records.filter((r) => r.action === action);
+      assert.ok(mine.length && mine.every((r) => r.by === "cid_ada"), action);
+    }
+    assert.equal(records.find((r) => r.action === "server.start").by, undefined);
+    for (const shown of [await (await api("/api/audit", { headers })).json(), (await (await api("/api/overview", { headers })).json()).audit]) {
+      assert.ok(shown.length && shown.every((r) => !("by" in r)));
+    }
 
     // Clean up the conjured workspace this test created (it lives in the repo tree).
     fs.rmSync(path.join(ROOT, "workspace", "conjured", dir), { recursive: true, force: true });

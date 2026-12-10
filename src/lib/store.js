@@ -3,6 +3,7 @@
 // leaves a file of NUL bytes (seen after an unexpected reboot on 2026-11-08).
 import fs from "node:fs";
 import path from "node:path";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { DATA } from "../config.js";
 
 export function load(name, fallback) {
@@ -47,9 +48,17 @@ export function setAuditAnnotator(fn) {
   annotate = typeof fn === "function" ? fn : () => null;
 }
 
+// Who is acting. Follows the async chain, so a job's end is attributed to whoever started it.
+const actor = new AsyncLocalStorage();
+
+/** Runs `fn` with every audit record it causes, now or later, marked as this person's (`by`). */
+export const actingAs = (cid, fn) => actor.run(cid, fn);
+
 /** Every state-changing action in 1MIND lands here. */
 export function audit(action, detail = {}) {
   const entry = { ts: new Date().toISOString(), action, ...detail };
+  const by = actor.getStore();
+  if (by) entry.by = by;
   try {
     const geo = annotate(detail);
     if (geo && typeof geo === "object") entry.geo = geo;
