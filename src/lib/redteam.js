@@ -224,7 +224,9 @@ export async function scanDeps(repo, { exec, log }, gh = GITHUB) {
     } else if (unanswered(alerts)) throw new Error(`could not reach Dependabot and there is no lockfile to audit; earlier findings kept`);
     else log("no lockfile to audit");
   }
-  const n = commitFindings("deps", repo, out);
+  // A local audit standing in for an unreachable Dependabot says nothing about its alerts.
+  const missed = unanswered(alerts) ? (f) => /^Dependabot /.test(f.detail || "") : undefined;
+  const n = commitFindings("deps", repo, out, missed);
   log(`${n} finding(s)`);
   return { findings: n };
 }

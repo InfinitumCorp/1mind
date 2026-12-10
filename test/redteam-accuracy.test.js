@@ -1,7 +1,10 @@
 // A scan that could not check something must not invent findings or erase earlier ones.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { scanPosture, getFindings, triage, unanswered, auditReport, records } from "../src/lib/redteam.js";
+import fs from "node:fs";
+import path from "node:path";
+import { repoDir } from "../src/lib/github.js";
+import { scanPosture, scanDeps, getFindings, triage, unanswered, auditReport, records } from "../src/lib/redteam.js";
 
 const repo = { name: "acc-repo", private: true, archived: false, defaultBranch: "main" };
 const github = (answers) => ({
@@ -65,4 +68,29 @@ test("a missing DNS record is [], a failed lookup is null", async () => {
   assert.deepEqual(await records(fail("ENODATA"), "x"), []);
   assert.equal(await records(fail("ETIMEOUT"), "x"), null);
   assert.equal(await records(fail("ECONNREFUSED"), "x"), null);
+});
+
+test("a local audit during a Dependabot outage keeps the Dependabot findings and their triage", async () => {
+  const name = `acc-deps-${process.pid}`;
+  const dir = repoDir(name);
+  fs.mkdirSync(path.join(dir, ".git"), { recursive: true });
+  fs.writeFileSync(path.join(dir, "package-lock.json"), "{}");
+  try {
+    const deps = () => getFindings().filter((f) => f.module === "deps" && f.target === name);
+    const gh = (alerts) => ({ owner: async () => "o", api: async () => alerts });
+    const exec = async () => ({ stdout: '{"vulnerabilities":{"left-pad":{"severity":"moderate","range":"<2"}}}' });
+    const advisory = { dependency: { package: { name: "lodash" }, manifest_path: "package-lock.json" }, security_advisory: { severity: "high", summary: "prototype pollution", ghsa_id: "GHSA-x" } };
+    await scanDeps(name, { exec, log }, gh([advisory]));
+    triage(deps()[0].id, "accepted");
+
+    await scanDeps(name, { exec, log }, gh({ error: "gh timed out after 30s" }));
+    assert.equal(deps().length, 2);
+    assert.equal(deps().find((f) => f.title.startsWith("lodash")).status, "accepted");
+
+    // Dependabot being switched off is an answer: only the local audit counts then.
+    await scanDeps(name, { exec, log }, gh({ error: "gh: Dependabot alerts are disabled (HTTP 403)" }));
+    assert.deepEqual(deps().map((f) => f.title), ["left-pad: vulnerable dependency"]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
