@@ -201,3 +201,27 @@ test("the running server gates, parses, and reports errors per contract", async 
     await stop();
   }
 });
+
+/** Sends a request line verbatim (fetch would normalise it) and resolves the status line. */
+function rawRequest(port, target) {
+  return new Promise((resolve, reject) => {
+    const sock = net.connect(port, "127.0.0.1", () => sock.write(`GET ${target} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n`));
+    let data = "";
+    sock.on("data", (d) => (data += d));
+    sock.on("end", () => resolve(data.split("\r\n")[0]));
+    sock.on("error", reject);
+  });
+}
+
+test("an unparseable request target is a 400, not a crash", async () => {
+  const { port, stop } = await bootServer();
+  try {
+    for (const target of ["//", "//[", "http://[", "//:99999999"]) {
+      assert.match(await rawRequest(port, target), /^HTTP\/1\.1 400/, target);
+    }
+    // Still serving afterwards.
+    assert.equal((await fetch(`http://127.0.0.1:${port}/login`)).status, 200);
+  } finally {
+    await stop();
+  }
+});

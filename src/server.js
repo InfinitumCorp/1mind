@@ -371,7 +371,14 @@ route("GET", "/api/settings", async () => settingsView());
 route("POST", "/api/settings", async (_, b) => updateGeoRouting(b.geoRouting));
 
 const server = http.createServer(async (req, res) => {
-  const url = new URL(req.url, "http://localhost");
+  let url;
+  try {
+    // Some request targets ("//", "//[") are not parseable. This runs before sign-in, so it
+    // must answer 400: a throw here is an unhandled rejection that takes the process down.
+    url = new URL(req.url, "http://localhost");
+  } catch {
+    return res.writeHead(400).end();
+  }
   try {
     if (url.pathname === "/login") {
       if (req.method !== "GET") return res.writeHead(405).end();
