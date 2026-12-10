@@ -168,9 +168,9 @@ export async function repoDetail(name) {
     api(`${base}/commits?per_page=8`),
     api(`${base}/pulls?state=open&per_page=20`),
     api(`${base}/actions/runs?per_page=8`),
-    api(`${base}/dependabot/alerts?state=open&per_page=50`),
-    api(`${base}/secret-scanning/alerts?state=open&per_page=50`),
-    api(`${base}/code-scanning/alerts?state=open&per_page=50`),
+    apiAll(`${base}/dependabot/alerts?state=open&per_page=100`),
+    apiAll(`${base}/secret-scanning/alerts?state=open&per_page=100`),
+    apiAll(`${base}/code-scanning/alerts?state=open&per_page=100`),
     branchProtection(api, base, branch),
   ]);
   const arr = (x) => (Array.isArray(x) ? x : []);
