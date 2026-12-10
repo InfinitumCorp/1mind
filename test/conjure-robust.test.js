@@ -26,6 +26,29 @@ test("links built inside scripts or left in comments are not reported missing", 
   assert.deepEqual(report.results.filter((r) => !r.ok), []);
 });
 
+test(".js files are checked as the deliverable would run them, not as 1MIND's package", async () => {
+  const verify = async (files) => {
+    const ws = await new Workspace(await tmp()).init();
+    for (const [f, body] of Object.entries(files)) await ws.write(f, body);
+    return (await verifyWorkspace(ws)).results.filter((r) => !r.ok);
+  };
+  const cjs = "const fs = require('node:fs');\nif (!fs) return;\n";
+  const esm = "import fs from 'node:fs';\nexport default fs;\n";
+  assert.deepEqual(await verify({ "a.js": cjs }), []);
+  assert.deepEqual(await verify({ "a.js": esm }), []);
+  assert.deepEqual(await verify({ "package.json": '{"type":"module"}', "src/a.js": esm }), []);
+  assert.equal((await verify({ "package.json": '{"type":"module"}', "a.js": cjs })).length, 1);
+  assert.equal((await verify({ "package.json": "{}", "a.js": esm })).length, 1);
+  const [broken] = await verify({ "a.js": "const x = (;\n" });
+  assert.match(broken.detail, /SyntaxError/);
+});
+
+test("a url() inside a CSS comment is not a missing file", async () => {
+  const ws = await new Workspace(await tmp()).init();
+  await ws.write("a.css", "/* was: url(old.png) */ body { color: red }");
+  assert.deepEqual((await verifyWorkspace(ws)).results.filter((r) => !r.ok), []);
+});
+
 test("real broken links and broken inline scripts are still caught", async () => {
   const ws = await new Workspace(await tmp()).init();
   await ws.write("index.html", page(`<img src="gone.png"><script src="gone.js"></script><script>const s = "<!--"; (</script>`));

@@ -66,8 +66,9 @@ function jsRefs(src) {
 function cssRefs(src) {
   const refs = [];
   const re = /url\(\s*(["']?)([^"')]+)\1\s*\)/gi;
+  const live = src.replace(/\/\*[\s\S]*?\*\//g, ""); // a url() that is commented out loads nothing
   let m;
-  while ((m = re.exec(src))) refs.push(m[2].trim());
+  while ((m = re.exec(live))) refs.push(m[2].trim());
   return refs;
 }
 
@@ -147,6 +148,39 @@ async function checkScript({ code, module }, name) {
   }
 }
 
+/** "module", "commonjs" or null: what the deliverable's nearest package.json says `file` is. */
+async function packageType(workspace, files, file) {
+  for (let dir = path.posix.dirname(file); ; dir = path.posix.dirname(dir)) {
+    const manifest = path.posix.join(dir, "package.json");
+    if (files.includes(manifest)) {
+      try {
+        return JSON.parse(await workspace.read(manifest)).type === "module" ? "module" : "commonjs";
+      } catch {
+        return null; // the JSON check reports it
+      }
+    }
+    if (dir === ".") return null;
+  }
+}
+
+/**
+ * Syntax-checks a .js file as the deliverable would run it. `node --check` on the file in place
+ * would take its module type from whatever package.json is above the workspace (1MIND's own says
+ * ES module), so a valid CommonJS script failed. With no package.json to say, either kind passes.
+ */
+async function checkJs(workspace, files, f) {
+  const code = await workspace.read(f);
+  const type = await packageType(workspace, files, f);
+  const name = path.posix.basename(f, ".js");
+  const as = (module) => checkScript({ code, module }, name);
+  if (type) return as(type === "module");
+  const looksModule = /^\s*(?:import\s*[\w{*"']|export\s)/m.test(code);
+  const first = await as(looksModule);
+  if (first.ok) return first;
+  const second = await as(!looksModule);
+  return second.ok ? second : first;
+}
+
 /**
  * Run all checks. Returns { ok, results: [{file, check, ok, detail}] }.
  * `expected` is the list of files the plan promised.
@@ -164,7 +198,8 @@ export async function verifyWorkspace(workspace, expected = []) {
     const full = workspace.resolve(f);
     const ext = path.extname(f).toLowerCase();
     if (ext === ".js" || ext === ".mjs" || ext === ".cjs") {
-      const r = await nodeCheck(full, workspace.root);
+      // .mjs and .cjs say what they are; .js depends on the deliverable's package.json.
+      const r = ext === ".js" ? await checkJs(workspace, files, f) : await nodeCheck(full, workspace.root);
       results.push({ file: f, check: "js-syntax", ...r });
       const missing = missingRefs(f, jsRefs(await workspace.read(f)), files);
       if (missing.length) results.push({ file: f, check: "imports", ok: false, detail: `imports missing files: ${missing.join(", ")}` });
