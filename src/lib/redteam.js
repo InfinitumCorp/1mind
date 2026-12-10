@@ -192,11 +192,12 @@ export async function scanDeps(repo, { exec, log }) {
 
 /* ---------- module: repository posture ---------- */
 
-export async function scanPosture({ log }) {
+export async function scanPosture({ log, signal }) {
   const repos = await listRepos({ fresh: true });
   const o = await owner();
   let total = 0;
   for (const r of repos) {
+    if (signal?.aborted) throw new Error("cancelled");
     if (r.archived) continue;
     const out = [];
     if (!r.private) out.push({ severity: "medium", title: "Repository is public", detail: "Confirm this product is meant to be public." });

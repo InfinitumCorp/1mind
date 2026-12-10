@@ -146,6 +146,8 @@ test("the running server gates, parses, and reports errors per contract", async 
     const missingFinding = await api("/api/redteam/findings/nope", { method: "POST", headers: { ...headers, "content-type": "application/json", "x-1mind": "1" }, body: JSON.stringify({ status: "resolved" }) });
     assert.equal(missingFinding.status, 404);
     assert.equal((await api("/api/nosuch", { headers })).status, 404);
+    // An op the fleet does not implement is refused rather than reported as a success.
+    assert.equal((await api("/api/fleet/deploy-check", { method: "POST", headers: { ...headers, "x-1mind": "1" } })).status, 400);
 
     // Scope CRUD over HTTP stores and removes a domain.
     const added = await api("/api/redteam/scope", { method: "POST", headers: { ...headers, "content-type": "application/json", "x-1mind": "1" }, body: JSON.stringify({ domain: "https://surface.example.com/path", operator: "ada", attestation: true }) });

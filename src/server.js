@@ -177,19 +177,30 @@ route("POST", "/api/sync", async () => {
   return { repos: (await listRepos({ fresh: true })).length };
 });
 route("GET", "/api/repos/:name", async ({ name }) => repoDetail(name));
+
+// Pulls and builds work in workspace/repos/<name>: two at once corrupt the checkout or node_modules.
+const assertRepoIdle = (name) => {
+  const busy = listJobs().find((j) => j.status === "running" && (j.kind.startsWith("fleet-") || ((j.kind === "pull" || j.kind === "build") && (!name || j.target === name))));
+  if (busy) throw httpError(409, `already running: ${busy.title}`);
+};
 route("POST", "/api/repos/:name/pull", async ({ name }) => {
   if (!validRepo(name)) throw httpError(400, "bad repo");
+  assertRepoIdle(name);
   return startJob({ kind: "pull", title: `Pull ${name}`, target: name }, (ctx) => pullRepo(name, ctx));
 });
 route("POST", "/api/repos/:name/build", async ({ name }) => {
   if (!validRepo(name)) throw httpError(400, "bad repo");
+  assertRepoIdle(name);
   return startJob({ kind: "build", title: `Build ${name}`, target: name }, (ctx) => buildRepo(name, ctx));
 });
 route("POST", "/api/fleet/:op", async ({ op }) => {
-  if (!["pull", "build", "deploy-check"].includes(op) && op !== "pull-build") throw httpError(400, "bad op");
+  if (!["pull", "build", "pull-build"].includes(op)) throw httpError(400, "bad op");
+  assertRepoIdle();
   return startJob({ kind: `fleet-${op}`, title: `Fleet ${op}` }, async (ctx) => {
     const net = { log: ctx.log, signal: ctx.signal };
-    const repos = (await withNetworkRetry(() => listRepos({ fresh: true }), { ...net, retries: 4 })).filter((r) => !r.archived);
+    const all = (await withNetworkRetry(() => listRepos({ fresh: true }), { ...net, retries: 4 })).filter((r) => !r.archived);
+    // "build" works on what is already here; repos that were never pulled are not build failures.
+    const repos = op === "build" ? all.filter((r) => r.local.pulled) : all;
     ctx.log(`fleet ${op}: ${repos.length} repos`);
     const summary = { ok: [], partial: [], failed: [], skipped: [] };
     for (const r of repos) {
@@ -241,6 +252,7 @@ route("POST", "/api/redteam/scan", async (_, b) => {
     return startJob({ kind: `redteam-${module}`, title: `Red team · ${module} · ${fleet ? "all pulled repos" : target}`, target }, async (ctx) => {
       let n = 0;
       for (const r of await repoTargets()) {
+        if (ctx.signal.aborted) throw new Error("cancelled");
         ctx.log(`━━ ${r}`);
         try {
           n += (await fn(r, ctx)).findings;
