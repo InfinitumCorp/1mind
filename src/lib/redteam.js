@@ -127,14 +127,17 @@ export function secretsIn(rel, text) {
   return out;
 }
 
-export async function scanSecrets(repo, { exec, log }) {
+export async function scanSecrets(repo, { exec, log, signal }) {
   const dir = repoDir(repo);
   if (!fs.existsSync(path.join(dir, ".git"))) throw new Error(`${repo} is not pulled; pull it first`);
   const { stdout } = await exec("git", ["-C", dir, "ls-files", "-z"], { capture: true, quiet: true });
   const files = stdout.split("\0").filter(Boolean);
   log(`scanning ${files.length} tracked files in ${repo}`);
   const out = [];
-  for (const rel of files) {
+  for (const [i, rel] of files.entries()) {
+    // The reads below are synchronous: give the server a turn, and let Cancel land.
+    if (i % 50 === 49) await new Promise((r) => setImmediate(r));
+    if (signal?.aborted) throw new Error("cancelled");
     const base = path.basename(rel);
     if (/^\.env(\..+)?$/.test(base) && !/\.(example|sample|template)$/.test(base)) {
       out.push({ severity: "high", title: "Environment file committed to git", location: rel, detail: "Tracked .env file; rotate anything in it and remove from history." });

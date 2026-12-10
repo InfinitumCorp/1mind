@@ -4,7 +4,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { exec } from "../src/lib/jobs.js";
-import { detect, findComponents, classifyFiles, resolveBin, scriptSteps, plan, buildEnv, withoutSecrets, buildOrder, installStep } from "../src/lib/builder.js";
+import { detect, findComponents, classifyFiles, resolveBin, scriptSteps, plan, buildEnv, withoutSecrets, buildOrder, installStep, buildRepo, buildState } from "../src/lib/builder.js";
+import { repoDir } from "../src/lib/github.js";
 
 function tree(files) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "1mind-build-"));
@@ -154,4 +155,21 @@ test("a dependency cycle still builds every package once", () => {
 test("pnpm install is only frozen when there is a lockfile", () => {
   assert.deepEqual(installStep({ pm: "pnpm", lock: true }), ["pnpm", ["install", "--frozen-lockfile"]]);
   assert.deepEqual(installStep({ pm: "pnpm", lock: false }), ["pnpm", ["install", "--no-frozen-lockfile"]]);
+});
+
+test("cancelling a build does not record the product as failed", async () => {
+  const name = "cancel-probe-repo";
+  const dir = repoDir(name);
+  fs.mkdirSync(path.join(dir, ".git"), { recursive: true });
+  fs.writeFileSync(path.join(dir, "go.mod"), "module x\n");
+  try {
+    const cancelled = async (cmd) => {
+      if (cmd === "git") return { stdout: "abc1234\n" };
+      throw Object.assign(new Error("The operation was aborted"), { name: "AbortError" });
+    };
+    await assert.rejects(buildRepo(name, { exec: cancelled, log: () => {} }), { name: "AbortError" });
+    assert.equal(buildState()[name], undefined);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

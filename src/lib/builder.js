@@ -197,6 +197,11 @@ const onPath = (exe) => (process.env.PATH || process.env.Path || "").split(path.
 /** True on a windows-gnu Rust host that has no MinGW dlltool to link raw-dylib imports. */
 export const gnuWithoutDlltool = once(() => process.platform === "win32" && /host: \S*windows-gnu/.test(tryRun("rustc", ["-vV"])) && !onPath("dlltool.exe"));
 
+/** A cancelled step is not a failed build: let it end the run without recording a result. */
+const unlessCancelled = (e) => {
+  if (e.name === "AbortError") throw e;
+};
+
 /** Builds one component; returns { status, warnings, error, packages? }. */
 async function buildComponent(dir, t, { exec, log, env }) {
   const warnings = [];
@@ -254,6 +259,7 @@ async function buildComponent(dir, t, { exec, log, env }) {
           try {
             await run(t.pm, ["run", "typecheck"]);
           } catch (e) {
+            unlessCancelled(e);
             const msg = `typecheck: ${e.message.slice(0, 300)}`;
             result = { ...result, status: result.status === "ok" ? "failed" : result.status, error: [result.error, msg].filter(Boolean).join(" | ") };
           }
@@ -306,6 +312,7 @@ async function buildPnpmWorkspace(root, { exec, log, env, warnings }) {
       for (const [c, a] of s.steps) await exec(c, a, { cwd: p.path, log, env });
       packages.push({ path: rel, status: "ok" });
     } catch (e) {
+      unlessCancelled(e);
       log(`✗ ${rel}: ${e.message}`, "error");
       packages.push({ path: rel, status: "failed", error: e.message.slice(0, 300) });
     }
@@ -369,6 +376,7 @@ export async function buildRepo(name, { exec, log }) {
       const r = await buildComponent(path.join(dir, c.path), c.t, { exec, log, env });
       components.push({ path: c.path, toolchain: c.t.kind, ...r });
     } catch (e) {
+      unlessCancelled(e);
       log(`✗ ${c.path}: ${e.message}`, "error");
       components.push({ path: c.path, toolchain: c.t.kind, status: "failed", error: e.message.slice(0, 500), warnings: [] });
     }
