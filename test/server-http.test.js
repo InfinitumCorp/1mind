@@ -73,7 +73,7 @@ async function bootServer(env = {}) {
       child.on("exit", resolve);
       child.kill("SIGTERM");
     });
-  return { port, dataDir, stop };
+  return { port, previewPort: Number(e.PREVIEW_PORT), dataDir, stop };
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -225,5 +225,35 @@ test("an unparseable request target is a 400, not a crash", async () => {
     assert.equal((await fetch(`http://127.0.0.1:${port}/login`)).status, 200);
   } finally {
     await stop();
+  }
+});
+
+test("the preview origin serves deliverables with runnable types and hides the transcript", async () => {
+  const dir = `preview-test-${process.pid}`;
+  const root = path.join(ROOT, "workspace", "conjured", dir);
+  fs.mkdirSync(path.join(root, "sub"), { recursive: true });
+  fs.writeFileSync(path.join(root, "index.html"), "<p>hi</p>");
+  fs.writeFileSync(path.join(root, "app.mjs"), "export default 1;");
+  fs.writeFileSync(path.join(root, "transcript.jsonl"), "{}");
+  fs.writeFileSync(path.join(root, "sub", "index.html"), "<p>sub</p>");
+  const { previewPort, stop } = await bootServer();
+  const get = (p) => fetch(`http://127.0.0.1:${previewPort}${p}`, { redirect: "manual" });
+  try {
+    // preview.listen() runs just after the "online" line; wait for it.
+    for (let i = 0; i < 100; i++) {
+      if (await get("/").then(() => true, () => false)) break;
+      await sleep(50);
+    }
+    assert.equal((await get(`/${dir}/`)).status, 200);
+    assert.equal((await get(`/${dir}/app.mjs`)).headers.get("content-type"), "text/javascript");
+    for (const hidden of ["transcript.jsonl", "Transcript.JSONL", "transcript.jsonl.", "sub/../transcript.jsonl"]) {
+      assert.equal((await get(`/${dir}/${hidden}`)).status, 404, hidden);
+    }
+    const slash = await get(`/${dir}/sub?x=1`);
+    assert.equal(slash.status, 301);
+    assert.equal(slash.headers.get("location"), `/${dir}/sub/?x=1`);
+  } finally {
+    await stop();
+    fs.rmSync(root, { recursive: true, force: true });
   }
 });

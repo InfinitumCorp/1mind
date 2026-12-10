@@ -89,7 +89,13 @@ ${CID.owners.length ? "" : `<div class="err">NO OWNERS SET · ADD YOUR CUMULUS I
 <button autofocus>SIGN IN WITH CUMULUS ID</button>
 <button class="alt" name="create" value="1">CREATE A CUMULUS ID</button></form></body></html>`;
 
-const MIME = { ".html": "text/html; charset=utf-8", ".css": "text/css", ".js": "text/javascript", ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon" };
+// Browsers refuse to run a module script served as text/plain, so .mjs matters in particular.
+const MIME = {
+  ".html": "text/html; charset=utf-8", ".htm": "text/html; charset=utf-8", ".css": "text/css",
+  ".js": "text/javascript", ".mjs": "text/javascript", ".json": "application/json", ".wasm": "application/wasm",
+  ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp", ".ico": "image/x-icon",
+  ".woff": "font/woff", ".woff2": "font/woff2", ".mp3": "audio/mpeg", ".mp4": "video/mp4",
+};
 
 async function serveStatic(res, rel) {
   const f = path.join(PUBLIC, rel === "/" ? "index.html" : rel);
@@ -430,7 +436,7 @@ const server = http.createServer(async (req, res) => {
       const zip = await zipDeliverable(dir);
       audit("conjure.download", { dir: path.basename(dir) });
       // zipDeliverable() returns { name, buffer, files }; the wire wants the bytes.
-      return res.writeHead(200, { "content-type": "application/zip", "content-disposition": `attachment; filename="${path.basename(dir)}.zip"` }).end(zip.buffer);
+      return res.writeHead(200, { "content-type": "application/zip", "content-disposition": `attachment; filename="${path.basename(dir)}.zip"`, ...SEC_HEADERS }).end(zip.buffer);
     }
 
     if (url.pathname.startsWith("/api/")) {
@@ -469,18 +475,27 @@ const server = http.createServer(async (req, res) => {
 // Conjured deliverables are served from a separate origin so generated code can't call the 1MIND API.
 const preview = http.createServer(async (req, res) => {
   if (req.method !== "GET") return res.writeHead(405).end();
+  let url;
   let rel;
   try {
-    rel = decodeURIComponent(new URL(req.url, "http://localhost").pathname.slice(1));
+    url = new URL(req.url, "http://localhost");
+    rel = decodeURIComponent(url.pathname.slice(1));
   } catch {
     return res.writeHead(400).end();
   }
   let f = path.resolve(CONJURED_DIR, rel);
   if (!f.startsWith(CONJURED_DIR + path.sep)) return res.writeHead(403).end();
+  // The run transcript is an internal log (it stays out of the zip too) and this origin has no
+  // sign-in. Compare the way NTFS opens names: any case, trailing dots and spaces ignored.
+  if (path.basename(f).toLowerCase().replace(/[. ]+$/, "") === "transcript.jsonl" || rel.includes(":")) return res.writeHead(404).end("not found");
   try {
-    if ((await fsp.stat(f)).isDirectory()) f = path.join(f, "index.html");
+    if ((await fsp.stat(f)).isDirectory()) {
+      // Without the slash the page's relative links would resolve one level up.
+      if (!url.pathname.endsWith("/")) return res.writeHead(301, { location: `/${url.pathname.replace(/^\/+/, "")}/${url.search}` }).end();
+      f = path.join(f, "index.html");
+    }
     const data = await fsp.readFile(f);
-    res.writeHead(200, { "content-type": MIME[path.extname(f)] || "text/plain; charset=utf-8", "cache-control": "no-store" }).end(data);
+    res.writeHead(200, { "content-type": MIME[path.extname(f).toLowerCase()] || "text/plain; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" }).end(data);
   } catch {
     res.writeHead(404).end("not found");
   }
