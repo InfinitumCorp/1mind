@@ -299,7 +299,9 @@ async function forge({ provider, workspace, expected, firstMessage, maxTurns, ma
     messages.push({ role: "user", content: results });
   }
 
-  if (!report) report = await verifyWorkspace(workspace, expected);
+  // Verify what is actually being delivered. The last report is stale when the turns ran out after
+  // a fix, or when a file was written after a passing finish in the same turn.
+  report = await verifyWorkspace(workspace, expected);
   return { report, summary, repairs };
 }
 

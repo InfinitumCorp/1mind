@@ -127,3 +127,27 @@ test("script type is read with or without quotes, and data-src is not src", asyn
   assert.equal((await check('<script data-type="x">(</script>')).length, 1);
   assert.equal((await check('<script type="application/javascript">(</script>')).length, 1);
 });
+
+test("running out of turns after a fix records the files as they are, not the earlier failure", async () => {
+  const outDir = await tmp();
+  const use = (id, name, input) => ({ content: [{ type: "tool_use", id, name, input }], stop_reason: "tool_use" });
+  const turns = [
+    use("t1", "finish", { summary: "early" }), // a.txt is missing: fails
+    use("t2", "write_file", { path: "a.txt", contents: "x" }),
+  ];
+  const provider = { name: "scripted", model: "scripted", turn: async ({ jsonSchema }) => (jsonSchema ? { content: [{ type: "text", text: JSON.stringify(PLAN) }], stop_reason: "end_turn" } : turns.shift()) };
+  const r = await conjure({ intent: "x", provider, outDir, maxTurns: 2 });
+  assert.equal(r.verification.ok, true);
+});
+
+test("a file broken after a passing finish in the same turn is not delivered as verified", async () => {
+  const outDir = await tmp();
+  const plan = { ...PLAN, files: [{ path: "a.json", purpose: "p" }] };
+  const provider = scripted(JSON.stringify(plan), [
+    ["write_file", { path: "a.json", contents: "{}" }],
+    ["finish", { summary: "s" }],
+    ["write_file", { path: "a.json", contents: "{ nope" }],
+  ]);
+  const r = await conjure({ intent: "x", provider, outDir });
+  assert.equal(r.verification.ok, false);
+});
