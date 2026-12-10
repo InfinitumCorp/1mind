@@ -8,6 +8,7 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { repoDir } from "./github.js";
 import { load, save } from "./store.js";
+import { loadProviderEntries } from "./llm-config.js";
 
 const has = (dir, f) => fs.existsSync(path.join(dir, f));
 const readJson = (f) => {
@@ -163,6 +164,20 @@ export function buildEnv(env = process.env, platform = process.platform) {
   const cur = env[key] || "";
   if (!fs.existsSync(path.join(gitBin, "bash.exe")) || cur.toLowerCase().includes(gitBin.toLowerCase())) return {};
   return { [key]: `${cur};${gitBin}` };
+}
+
+/** 1MIND's own secrets (session signing key, model and search keys). */
+const OWN_SECRETS = ["ONEMIND_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "GEMINI_API_KEY", "GOOGLE_API_KEY", "OPENCLAW_GATEWAY_TOKEN", "AI_API_KEY", "OMNIROUTE_API_KEY", "CONJURE_PRODUCT_KEY", "BRAVE_SEARCH_API_KEY", "YANDEX_SEARCH_API_KEY"];
+
+/**
+ * Env overrides that remove 1MIND's secrets from a child process. A build runs the repo's own
+ * scripts and its dependencies' install hooks, none of which need them.
+ */
+export function withoutSecrets(env = process.env) {
+  const names = new Set([...OWN_SECRETS, ...loadProviderEntries(env).entries.map((e) => e.apiKeyEnv).filter(Boolean)]);
+  // spawn() leaves out variables whose value is undefined. Match any case: Windows ignores it.
+  const upper = new Set([...names].map((n) => n.toUpperCase()));
+  return Object.fromEntries(Object.keys(env).filter((k) => upper.has(k.toUpperCase())).map((k) => [k, undefined]));
 }
 
 const once = (fn) => {
@@ -325,7 +340,7 @@ export async function buildRepo(name, { exec, log }) {
   }
 
   log(`strategy: ${p.mode} · ${p.components.map((c) => `${c.path}=${c.t.kind}`).join(", ")}`);
-  const env = buildEnv();
+  const env = { ...buildEnv(), ...withoutSecrets() };
   const components = [];
   for (const c of p.components) {
     if (p.mode === "multi") log(`━ component ${c.path} (${c.t.kind})`);

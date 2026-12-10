@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { detect, findComponents, classifyFiles, resolveBin, scriptSteps, plan, buildEnv } from "../src/lib/builder.js";
+import { exec } from "../src/lib/jobs.js";
+import { detect, findComponents, classifyFiles, resolveBin, scriptSteps, plan, buildEnv, withoutSecrets } from "../src/lib/builder.js";
 
 function tree(files) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "1mind-build-"));
@@ -116,4 +117,25 @@ test("wasm-bindgen cdylib crates are detected for a wasm build", () => {
   const t = detect(tree({ "Cargo.toml": '[lib]\ncrate-type = ["cdylib"]\n[dependencies]\nwasm-bindgen = "=0.2.100"\n' }));
   assert.deepEqual(t, { kind: "rust", wasm: true });
   assert.equal(detect(tree({ "Cargo.toml": "[package]\nname='x'\n" })).wasm, false);
+});
+
+test("build processes do not inherit 1MIND's secrets", async () => {
+  const fake = {
+    PATH: process.env.PATH ?? process.env.Path,
+    ONEMIND_TOKEN: "s1",
+    Anthropic_Api_Key: "s2",
+    MY_LLM_KEY: "s3",
+    NPM_TOKEN: "theirs",
+    AI_PROVIDERS_JSON: JSON.stringify([{ name: "x", kind: "openai", baseUrl: "https://x.test/v1", apiKeyEnv: "MY_LLM_KEY", smart: ["m"] }]),
+  };
+  const off = withoutSecrets(fake);
+  assert.deepEqual(Object.keys(off).sort(), ["Anthropic_Api_Key", "MY_LLM_KEY", "ONEMIND_TOKEN"]);
+  // And through exec: an undefined override really removes the variable from the child.
+  process.env.ONEMIND_TOKEN = "s1";
+  try {
+    const r = await exec(process.execPath, ["-p", "process.env.ONEMIND_TOKEN === undefined"], { env: withoutSecrets(), capture: true, quiet: true });
+    assert.equal(r.stdout.trim(), "true");
+  } finally {
+    delete process.env.ONEMIND_TOKEN;
+  }
 });
