@@ -157,6 +157,19 @@ test("the running server gates, parses, and reports errors per contract", async 
     const removed = await api(`/api/redteam/scope/${encodeURIComponent("surface.example.com")}`, { method: "DELETE", headers: { ...headers, "x-1mind": "1" } });
     assert.equal(removed.status, 200);
 
+    // A scan that could not look at anything fails; "ok, 0 findings" would read as clean.
+    const scan = await api("/api/redteam/scan", { method: "POST", headers: { ...headers, "content-type": "application/json", "x-1mind": "1" }, body: JSON.stringify({ module: "secrets", target: "never-pulled-repo" }) });
+    assert.equal(scan.status, 202);
+    const scanId = (await scan.json()).id;
+    let scanned = null;
+    for (let i = 0; i < 200 && !scanned; i++) {
+      await sleep(50);
+      const j = await (await api(`/api/jobs/${scanId}`, { headers })).json();
+      if (j.status !== "running") scanned = j;
+    }
+    assert.equal(scanned?.status, "failed");
+    assert.match(scanned.result.error, /not pulled/);
+
     // A full Conjure run against the offline mock provider, then the zip download.
     const started = await api("/api/conjure", { method: "POST", headers: { ...headers, "content-type": "application/json", "x-1mind": "1" }, body: JSON.stringify({ intent: "counter demo", mock: true }) });
     assert.equal(started.status, 202);

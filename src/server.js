@@ -257,16 +257,21 @@ route("POST", "/api/redteam/scan", async (_, b) => {
     const fn = module === "secrets" ? rt.scanSecrets : rt.scanDeps;
     return startJob({ kind: `redteam-${module}`, title: `Red team · ${module} · ${fleet ? "all pulled repos" : target}`, target }, async (ctx) => {
       let n = 0;
-      for (const r of await repoTargets()) {
+      const targets = await repoTargets();
+      const failed = [];
+      for (const r of targets) {
         if (ctx.signal.aborted) throw new Error("cancelled");
         ctx.log(`━━ ${r}`);
         try {
           n += (await fn(r, ctx)).findings;
         } catch (e) {
           ctx.log(e.message, "error");
+          failed.push({ repo: r, error: e.message });
         }
       }
-      return { findings: n };
+      // A scan that looked at nothing must not finish as "ok, 0 findings": that reads as clean.
+      if (failed.length && failed.length === targets.length) throw new Error(fleet ? `no repo could be scanned: ${failed[0].error}` : failed[0].error);
+      return { findings: n, ...(failed.length ? { failed: failed.map((f) => f.repo) } : {}) };
     });
   }
   if (module === "posture") return startJob({ kind: "redteam-posture", title: "Red team · GitHub posture · all repos" }, (ctx) => rt.scanPosture(ctx));
