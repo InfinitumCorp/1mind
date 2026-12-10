@@ -398,6 +398,11 @@ export async function refine({ dir, change, provider, maxTurns = 30, maxRepairs 
     throw new ConjureError(`no conjure.json in ${dir}; refine works on folders Conjure created`);
   }
 
+  // A refine that is cancelled or fails part-way must leave the deliverable as it was: the
+  // manifest still says "verified" about the files from before.
+  const log = new Set(["transcript.jsonl"]);
+  const before = await workspace.snapshot(log);
+
   try {
     emit({ type: "phase", phase: "refine", workspace: workspace.root });
     const files = (await workspace.list()).filter((f) => !RESERVED.has(f));
@@ -428,6 +433,11 @@ ${change.trim()}
     emit({ type: "done", manifest: updated, workspace: workspace.root, refinement: entry });
     return { ...updated, workspace: workspace.root, refinement: entry };
   } catch (err) {
+    try {
+      await workspace.restore(before, log);
+    } catch (e) {
+      emit({ type: "warning", message: `could not restore the earlier files: ${e.message}` });
+    }
     emit({ type: err instanceof ConjureCancelled ? "cancelled" : "error", message: err.message });
     throw err;
   } finally {

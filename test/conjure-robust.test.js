@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { Workspace, WorkspaceError } from "../src/conjure/workspace.js";
 import { verifyWorkspace } from "../src/conjure/verify.js";
-import { conjure, parsePlan, ConjureError } from "../src/conjure/engine.js";
+import { conjure, refine, parsePlan, ConjureError } from "../src/conjure/engine.js";
 
 const tmp = () => fs.mkdtemp(path.join(os.tmpdir(), "1mind-conjure-"));
 const page = (body) => `<!doctype html><html><head><meta name="viewport" content="width=device-width"><title>t</title></head><body>${body}</body></html>`;
@@ -85,4 +85,32 @@ test("parsePlan accepts a fenced reply and fills what a loose model leaves out",
 
 test("parsePlan rejects unusable replies with a ConjureError", () => {
   for (const bad of ["nope", "null", '{"name":"n"}', "[]"]) assert.throws(() => parsePlan(bad), ConjureError, bad);
+});
+
+test("a refine that fails or is cancelled part-way leaves the deliverable as it was", async () => {
+  const made = await conjure({ intent: "i", outDir: await tmp(), provider: scripted(JSON.stringify(PLAN), [["write_file", { path: "a.txt", contents: "1" }], ["finish", { summary: "s" }]]) });
+  const ws = new Workspace(made.workspace);
+  const manifest = await ws.read("conjure.json");
+
+  for (const cancel of [false, true]) {
+    const stop = new AbortController();
+    let turn = 0;
+    const provider = {
+      name: "dies",
+      model: "dies",
+      turn: async () => {
+        if (turn++ === 0) {
+          const call = (id, p, contents) => ({ type: "tool_use", id, name: "write_file", input: { path: p, contents } });
+          return { stop_reason: "tool_use", content: [call("1", "a.txt", "half-done"), call("2", "new/deep/b.txt", "x")] };
+        }
+        if (cancel) stop.abort();
+        throw new Error("model went away");
+      },
+    };
+    await assert.rejects(refine({ dir: made.workspace, change: "c", provider, signal: stop.signal }), cancel ? /cancelled/ : /went away/);
+    assert.equal(await ws.read("a.txt"), "1");
+    assert.equal(await ws.read("conjure.json"), manifest);
+    assert.deepEqual(await ws.list(), ["a.txt", "conjure.json", "transcript.jsonl"]);
+    await assert.rejects(fs.stat(path.join(made.workspace, "new")), { code: "ENOENT" });
+  }
 });
