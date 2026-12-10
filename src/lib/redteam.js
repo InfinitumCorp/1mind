@@ -10,7 +10,7 @@ import crypto from "node:crypto";
 import { load, save, audit } from "./store.js";
 import { httpError } from "./http-body.js";
 import { noteGeo } from "./geo.js";
-import { listRepos, repoDir, owner, api, validRepo } from "./github.js";
+import { listRepos, repoDir, owner, api, validRepo, branchProtection } from "./github.js";
 
 /* ---------- scope ---------- */
 
@@ -240,13 +240,13 @@ export async function scanPosture({ log, signal }, gh = GITHUB) {
     if (r.archived) continue;
     const out = [];
     if (!r.private) out.push({ severity: "medium", title: "Repository is public", detail: "Confirm this product is meant to be public." });
-    const prot = await gh.api(`repos/${o}/${r.name}/branches/${r.defaultBranch}/protection`);
-    if (prot?.error) out.push({ severity: "low", title: `Default branch '${r.defaultBranch}' is unprotected`, detail: "No branch protection: force-push and direct pushes allowed." });
+    const prot = await branchProtection(gh.api, `repos/${o}/${r.name}`, r.defaultBranch);
+    if (!prot.protected) out.push({ severity: "low", title: `Default branch '${r.defaultBranch}' is unprotected`, detail: "No branch protection: force-push and direct pushes allowed." });
     const sa = await gh.api(`repos/${o}/${r.name}/secret-scanning/alerts?state=open&per_page=100`);
     if (Array.isArray(sa)) for (const a of sa) out.push({ severity: "critical", title: `GitHub secret scanning: ${a.secret_type_display_name || a.secret_type}`, location: a.html_url, url: a.html_url });
     const cs = await gh.api(`repos/${o}/${r.name}/code-scanning/alerts?state=open&per_page=100`);
     if (Array.isArray(cs)) for (const a of cs) out.push({ severity: (a.rule?.security_severity_level || "medium").toLowerCase(), title: `Code scanning: ${a.rule?.description}`, location: a.most_recent_instance?.location?.path, url: a.html_url });
-    const failed = [prot, sa, cs].find(unanswered);
+    const failed = [...prot.answers, sa, cs].find(unanswered);
     if (failed) {
       log(`${r.name}: could not check (${failed.error}); earlier findings kept`, "stderr");
       continue;

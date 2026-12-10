@@ -130,6 +130,22 @@ export async function pullRepo(name, { exec: run }) {
   return { head: stdout.trim() };
 }
 
+/** Ruleset rules that stop someone force-pushing or pushing straight to a branch. */
+const GUARDS = new Set(["non_fast_forward", "pull_request", "update", "required_status_checks", "merge_queue"]);
+
+/**
+ * Whether a branch is protected, by classic branch protection or by a ruleset (which the classic
+ * endpoint knows nothing about and answers 404 for). Returns { protected, answers }, where
+ * `answers` are the raw API results so a caller can tell an outage from a "no".
+ */
+export async function branchProtection(get, base, branch) {
+  const classic = await get(`${base}/branches/${branch}/protection`);
+  if (!classic?.error) return { protected: true, answers: [classic] };
+  const rules = await get(`${base}/rules/branches/${branch}`);
+  const guarded = Array.isArray(rules) && rules.some((r) => GUARDS.has(r?.type));
+  return { protected: guarded, answers: guarded ? [rules] : [classic, rules] };
+}
+
 /** Live operational picture for one repo: commits, PRs, CI, security alerts, protection. */
 export async function repoDetail(name) {
   if (!validRepo(name)) throw httpError(400, "invalid repo name");
@@ -145,7 +161,7 @@ export async function repoDetail(name) {
     api(`${base}/dependabot/alerts?state=open&per_page=50`),
     api(`${base}/secret-scanning/alerts?state=open&per_page=50`),
     api(`${base}/code-scanning/alerts?state=open&per_page=50`),
-    api(`${base}/branches/${branch}/protection`),
+    branchProtection(api, base, branch),
   ]);
   const arr = (x) => (Array.isArray(x) ? x : []);
   return {
@@ -158,6 +174,6 @@ export async function repoDetail(name) {
       secretScanning: Array.isArray(secrets) ? secrets.length : null,
       codeScanning: Array.isArray(codescan) ? codescan.length : null,
     },
-    protected: !protection?.error,
+    protected: protection.protected,
   };
 }

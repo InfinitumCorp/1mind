@@ -7,7 +7,7 @@ const repo = { name: "acc-repo", private: true, archived: false, defaultBranch: 
 const github = (answers) => ({
   owner: async () => "o",
   listRepos: async () => [repo],
-  api: async (route) => answers[route.includes("/protection") ? "protection" : route.includes("secret-scanning") ? "secrets" : "code"],
+  api: async (route) => answers[route.includes("/protection") ? "protection" : route.includes("/rules/") ? "rules" : route.includes("secret-scanning") ? "secrets" : "code"],
 });
 const log = () => {};
 const mine = () => getFindings().filter((f) => f.target === repo.name);
@@ -21,14 +21,14 @@ test("unanswered: outages and rate limits are not answers, 403/404 are", () => {
 
 test("a posture scan during an outage keeps earlier findings and their triage", async () => {
   const off = { error: "gh: Not Found (HTTP 404)" };
-  await scanPosture({ log }, github({ protection: { error: "gh: Branch not protected (HTTP 404)" }, secrets: off, code: [alert, alert] }));
+  await scanPosture({ log }, github({ protection: { error: "gh: Branch not protected (HTTP 404)" }, rules: [], secrets: off, code: [alert, alert] }));
   assert.equal(mine().length, 3);
   assert.equal(new Set(mine().map((f) => f.id)).size, 3, "identical alerts need distinct ids");
   const target = mine().find((f) => f.title.startsWith("Code scanning"));
   triage(target.id, "accepted");
 
   const down = { error: "gh timed out after 30s" };
-  await scanPosture({ log }, github({ protection: down, secrets: down, code: down }));
+  await scanPosture({ log }, github({ protection: down, rules: down, secrets: down, code: down }));
   assert.equal(mine().length, 3);
   assert.equal(mine().find((f) => f.id === target.id).status, "accepted");
 });
@@ -36,6 +36,18 @@ test("a posture scan during an outage keeps earlier findings and their triage", 
 test("a posture scan with real answers still replaces findings", async () => {
   await scanPosture({ log }, github({ protection: {}, secrets: [], code: [] }));
   assert.equal(mine().length, 0);
+});
+
+test("a branch protected only by a ruleset is not reported unprotected", async () => {
+  const none = { error: "gh: Branch not protected (HTTP 404)" };
+  const unprotected = () => mine().filter((f) => /unprotected/.test(f.title)).length;
+  await scanPosture({ log }, github({ protection: none, rules: [{ type: "deletion" }], secrets: [], code: [] }));
+  assert.equal(unprotected(), 1, "blocking deletion alone still allows force pushes");
+  // The ruleset lookup being down says nothing either way: the earlier finding stays.
+  await scanPosture({ log }, github({ protection: none, rules: { error: "gh: Server Error (HTTP 502)" }, secrets: [], code: [] }));
+  assert.equal(unprotected(), 1);
+  await scanPosture({ log }, github({ protection: none, rules: [{ type: "non_fast_forward" }], secrets: [], code: [] }));
+  assert.equal(unprotected(), 0);
 });
 
 test("a failed package audit throws instead of reading as clean", () => {
