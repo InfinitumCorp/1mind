@@ -94,6 +94,21 @@ export function localState(name) {
   return { pulled: true, branch: head, path: dir };
 }
 
+/**
+ * Runs a clone into `dir`. A clone that is cancelled or dies part-way can leave the folder behind,
+ * and every later pull would fail on it, so a folder this attempt created is removed again.
+ */
+export async function cloneInto(dir, clone) {
+  const existed = fs.existsSync(dir);
+  try {
+    await clone();
+  } catch (e) {
+    // Windows can hold the files for a moment after the process tree is killed.
+    if (!existed) await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => {});
+    throw e;
+  }
+}
+
 /** Clone or fast-forward a repo into the 1MIND workspace. */
 export async function pullRepo(name, { exec: run }) {
   const o = await owner();
@@ -108,7 +123,7 @@ export async function pullRepo(name, { exec: run }) {
     await run("git", ["-C", dir, "fetch", "--prune", "origin"]);
     await run("git", ["-C", dir, "pull", "--ff-only"]);
   } else {
-    await run("gh", ["repo", "clone", `${o}/${name}`, dir]);
+    await cloneInto(dir, () => run("gh", ["repo", "clone", `${o}/${name}`, dir]));
   }
   const { stdout } = await run("git", ["-C", dir, "log", "-1", "--format=%h %s (%cr)"], { capture: true });
   invalidateRepos();
