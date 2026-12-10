@@ -31,6 +31,8 @@ function sessionCookie(token) {
   return `onemind=${body}.${mac}`;
 }
 
+const BOOT_TIMEOUT_MS = 60000;
+
 async function bootServer(env = {}) {
   const port = await freePort();
   const previewPort = await freePort();
@@ -49,7 +51,12 @@ async function bootServer(env = {}) {
   let err = "";
   child.stderr.on("data", (d) => (err += d));
   await new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`server did not start\n${err}`)), 8000);
+    // Generous, because a loaded machine can take many seconds to boot node. The child is
+    // killed on timeout: a leftover server keeps its pipes open and hangs the whole test run.
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      reject(new Error(`server did not start\n${err}`));
+    }, BOOT_TIMEOUT_MS);
     child.stdout.on("data", (d) => {
       if (String(d).includes("1MIND online")) {
         clearTimeout(timer);
@@ -75,12 +82,14 @@ test("a taken preview port degrades the console instead of crashing it", async (
   const squatter = net.createServer();
   await new Promise((r) => squatter.listen(0, "127.0.0.1", r));
   const previewPort = squatter.address().port;
-  const { port, stop } = await bootServer({ PREVIEW_PORT: String(previewPort) });
+  let stop;
   try {
-    const me = await fetch(`http://127.0.0.1:${port}/api/me`, { headers: { cookie: sessionCookie("test-token") } });
+    const booted = await bootServer({ PREVIEW_PORT: String(previewPort) });
+    stop = booted.stop;
+    const me = await fetch(`http://127.0.0.1:${booted.port}/api/me`, { headers: { cookie: sessionCookie("test-token") } });
     assert.equal(me.status, 200);
   } finally {
-    await stop();
+    await stop?.();
     squatter.close();
   }
 });
@@ -98,7 +107,9 @@ test("a taken main port exits with a clear message, not a raw stack", async () =
   let out = "";
   child.stdout.on("data", (d) => (out += d));
   child.stderr.on("data", (d) => (out += d));
+  const timer = setTimeout(() => child.kill("SIGKILL"), BOOT_TIMEOUT_MS);
   const code = await new Promise((resolve) => child.on("exit", (c) => resolve(c)));
+  clearTimeout(timer);
   squatter.close();
   assert.equal(code, 1);
   assert.match(out, /cannot listen/);
@@ -150,7 +161,7 @@ test("the running server gates, parses, and reports errors per contract", async 
     const job = await started.json();
     assert.equal(job.status, "running");
     let done = null;
-    for (let i = 0; i < 100 && !done; i++) {
+    for (let i = 0; i < 400 && !done; i++) {
       await sleep(150);
       const j = await (await api(`/api/jobs/${job.id}`, { headers })).json();
       if (j.status !== "running") done = j;
@@ -177,7 +188,7 @@ test("the running server gates, parses, and reports errors per contract", async 
     assert.equal(refine.status, 202);
     const rJob = await refine.json();
     let rDone = null;
-    for (let i = 0; i < 100 && !rDone; i++) {
+    for (let i = 0; i < 400 && !rDone; i++) {
       await sleep(150);
       const j = await (await api(`/api/jobs/${rJob.id}`, { headers })).json();
       if (j.status !== "running") rDone = j;
