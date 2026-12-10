@@ -53,8 +53,12 @@ export function getFindings() {
   return load("findings", []);
 }
 
-/** Replace all findings from (module, target) with a fresh set, keeping triage status of ones still present. */
-function commitFindings(module, target, fresh) {
+/**
+ * Replace all findings from (module, target) with a fresh set, keeping triage status of ones still
+ * present. `unchecked(finding)` is true for an earlier finding this run could not look at again;
+ * it stays as it was.
+ */
+function commitFindings(module, target, fresh, unchecked = () => false) {
   const all = getFindings();
   const prior = new Map(all.filter((f) => f.module === module && f.target === target).map((f) => [f.key, f]));
   const kept = all.filter((f) => !(f.module === module && f.target === target));
@@ -69,8 +73,10 @@ function commitFindings(module, target, fresh) {
     const old = prior.get(key);
     kept.push({ id: key, key, module, target, firstSeen: old?.firstSeen || now, lastSeen: now, status: old?.status || "open", ...f });
   }
-  save("findings", kept);
-  return fresh.length;
+  const ids = new Set(kept.map((f) => f.id));
+  const carried = [...prior.values()].filter((f) => !ids.has(f.id) && unchecked(f));
+  save("findings", [...kept, ...carried]);
+  return fresh.length + carried.length;
 }
 
 export function triage(id, status) {
@@ -293,38 +299,65 @@ function certInfo(host, signal) {
   });
 }
 
-async function get(url, signal) {
-  const ctl = AbortSignal.any([signal, AbortSignal.timeout(10000)]);
-  const res = await fetch(url, { redirect: "manual", signal: ctl, headers: { "user-agent": "1MIND-RedTeam/0.1 (Infinitum internal; authorized self-assessment)" } });
-  const body = (await res.text()).slice(0, 4000);
-  return { status: res.status, headers: res.headers, body };
+/** The first `max` bytes of a response; the rest is never downloaded. */
+export async function head(res, max = 4000) {
+  if (!res.body) return "";
+  const chunks = [];
+  let size = 0;
+  for await (const c of res.body) {
+    chunks.push(c);
+    size += c.length;
+    if (size >= max) break; // leaving the loop cancels the stream
+  }
+  return Buffer.concat(chunks).subarray(0, max).toString("utf8");
 }
 
-export async function scanSurface(domain, { log, signal }) {
+async function get(url, signal) {
+  const ctl = AbortSignal.any([signal, AbortSignal.timeout(10000)].filter(Boolean));
+  const res = await fetch(url, { redirect: "manual", signal: ctl, headers: { "user-agent": "1MIND-RedTeam/0.1 (Infinitum internal; authorized self-assessment)" } });
+  return { status: res.status, headers: res.headers, body: await head(res) };
+}
+
+/** A server error or a rate limit says nothing about what the page would have shown. */
+const noAnswer = (status) => status === 429 || status >= 500;
+
+const SURFACE = { resolve: (fn, name) => dns[fn](name), certInfo, get, pause: sleep };
+
+export async function scanSurface(domain, { log, signal }, net = SURFACE) {
   assertDomainInScope(domain);
   const out = [];
+  // Matchers for earlier findings whose check could not run this time.
+  const missed = [];
+  const keep = (match) => missed.push(match);
+  const titled = (re) => (f) => re.test(f.title);
   try {
-    const q = (fn, name = domain) => records((n) => dns[fn](n), name, log);
+    const q = (fn, name = domain) => records((n) => net.resolve(fn, n), name, log);
     const a = await q("resolve4");
     const aaaa = await q("resolve6");
     const cname = await q("resolveCname");
     log(`dns A=${a?.join(",") || "-"} AAAA=${aaaa?.length ?? "-"} CNAME=${cname?.join(",") || "-"}`);
     noteGeo(log, { domain, ips: [...(a ?? []), ...(aaaa ?? [])] });
+    if (a === null || aaaa === null || cname === null) keep(titled(/^Domain does not resolve$/));
     if (a?.length === 0 && aaaa?.length === 0 && cname?.length === 0) out.push({ severity: "info", title: "Domain does not resolve" });
     const txt = await q("resolveTxt");
+    if (!txt) keep(titled(/^No SPF record$/));
     if (txt && !txt.some((t) => t.join("").startsWith("v=spf1"))) out.push({ severity: "low", title: "No SPF record", detail: "Domain can be spoofed in email." });
     const dmarc = await q("resolveTxt", `_dmarc.${domain}`);
+    if (!dmarc) keep(titled(/^No DMARC record$/));
     if (dmarc?.length === 0) out.push({ severity: "low", title: "No DMARC record", detail: "Add _dmarc TXT with p=quarantine or p=reject." });
     const caa = await q("resolveCaa");
+    if (!caa) keep(titled(/^No CAA record$/));
     if (caa?.length === 0) out.push({ severity: "info", title: "No CAA record", detail: "Any CA can issue certificates for this domain." });
   } catch (e) {
     log(`dns error ${e.message}`, "stderr");
   }
 
-  const cert = await certInfo(domain, signal);
+  const cert = await net.certInfo(domain, signal);
   log(`tls ${JSON.stringify(cert)}`);
-  if (cert.error && !cert.validTo) out.push({ severity: "high", title: "TLS handshake failed", detail: cert.error });
-  else {
+  if (cert.error && !cert.validTo) {
+    out.push({ severity: "high", title: "TLS handshake failed", detail: cert.error });
+    keep(titled(/^(TLS certificate|Legacy TLS)/));
+  } else {
     if (!cert.authorized) out.push({ severity: "high", title: "TLS certificate not trusted", detail: String(cert.error) });
     const days = Math.floor((new Date(cert.validTo) - Date.now()) / 86400000);
     if (days < 0) out.push({ severity: "critical", title: "TLS certificate expired", detail: cert.validTo });
@@ -333,16 +366,22 @@ export async function scanSurface(domain, { log, signal }) {
   }
 
   try {
-    const plain = await get(`http://${domain}/`, signal);
+    const plain = await net.get(`http://${domain}/`, signal);
     const loc = plain.headers.get("location") || "";
-    if (!(plain.status >= 300 && plain.status < 400 && loc.startsWith("https://"))) out.push({ severity: "medium", title: "HTTP does not redirect to HTTPS", detail: `status ${plain.status}` });
+    if (noAnswer(plain.status)) keep(titled(/^HTTP does not redirect/));
+    else if (!(plain.status >= 300 && plain.status < 400 && loc.startsWith("https://"))) out.push({ severity: "medium", title: "HTTP does not redirect to HTTPS", detail: `status ${plain.status}` });
   } catch (e) {
     log(`http check: ${e.message}`, "stderr");
+    keep(titled(/^HTTP does not redirect/));
   }
 
+  // Everything read from the home page's response headers.
+  const fromHome = (f) => f.location === "/" || /^Version disclosure/.test(f.title);
   try {
-    const home = await get(`https://${domain}/`, signal);
+    const home = await net.get(`https://${domain}/`, signal);
     log(`GET / -> ${home.status}`);
+    // An error page has its own headers: report what it sends, but don't call earlier findings fixed.
+    if (noAnswer(home.status)) keep(fromHome);
     for (const [h, sev, title] of SECURITY_HEADERS) {
       if (h === "content-security-policy" && home.headers.get("content-security-policy-report-only")) continue;
       if (!home.headers.get(h)) out.push({ severity: sev, title, location: "/" });
@@ -360,14 +399,20 @@ export async function scanSurface(domain, { log, signal }) {
     }
   } catch (e) {
     out.push({ severity: "high", title: "HTTPS request failed", detail: e.message });
+    keep(fromHome);
   }
 
   for (const [p, sev, title, test] of EXPOSURES) {
-    if (signal.aborted) throw new Error("cancelled");
-    await sleep(300);
+    if (signal?.aborted) throw new Error("cancelled");
+    await net.pause(300);
+    const earlier = p === "/.well-known/security.txt" ? titled(/^No security\.txt$/) : (f) => f.location === p;
     try {
-      const r = await get(`https://${domain}${p}`, signal);
+      const r = await net.get(`https://${domain}${p}`, signal);
       log(`GET ${p} -> ${r.status}`);
+      if (noAnswer(r.status)) {
+        keep(earlier);
+        continue;
+      }
       if (p === "/.well-known/security.txt") {
         if (r.status !== 200 || !/contact:/i.test(r.body)) out.push({ severity: "info", title: "No security.txt", detail: "Publish a vulnerability disclosure contact." });
         continue;
@@ -375,10 +420,12 @@ export async function scanSurface(domain, { log, signal }) {
       if (r.status === 200 && test(r.body)) out.push({ severity: sev, title, location: p });
     } catch (e) {
       log(`GET ${p}: ${e.message}`, "stderr");
+      keep(earlier);
     }
   }
+  if (signal?.aborted) throw new Error("cancelled");
 
-  const n = commitFindings("surface", domain, out);
+  const n = commitFindings("surface", domain, out, (f) => missed.some((match) => match(f)));
   log(`${n} finding(s)`);
   return { findings: n };
 }
