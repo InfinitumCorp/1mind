@@ -19,8 +19,54 @@ const readJson = (f) => {
   }
 };
 
-/** `npm run <name>` segments matching this are side effects, never part of a 1MIND build. */
+/** Package scripts named like this are side effects, never part of a 1MIND build. */
 export const SIDE_EFFECT = /^(db:|migrate|deploy|release|publish|seed|upload|push)/i;
+/** Tools whose subcommands (flags removed) change something outside the checkout. */
+const SIDE_EFFECT_TOOLS = {
+  prisma: /^(migrate (deploy|dev|reset)|db (push|seed|execute))\b/,
+  "drizzle-kit": /^(push|migrate|drop)/,
+  knex: /^(migrate|seed):/,
+  sequelize: /^db:/,
+  "sequelize-cli": /^db:/,
+  payload: /^migrate\b/,
+  supabase: /^(db (push|reset)|migration up|functions deploy|secrets set)\b/,
+  wrangler: /^(deploy|publish|pages (deploy|publish)|d1 (execute|migrations apply)|secret put)\b/,
+  vercel: /^(deploy|promote)\b/,
+  netlify: /^deploy\b/,
+  firebase: /^deploy\b/,
+  convex: /^deploy\b/,
+  eas: /^(build|submit|update)\b/,
+  gh: /^release\b/,
+};
+/** Package-manager flags whose value is the next word, so it is not mistaken for a script name. */
+const PM_VALUE_FLAGS = new Set(["--filter", "-F", "--dir", "-C", "--prefix", "--workspace"]);
+
+/** True when one `&&` segment of a build script deploys, migrates or publishes something. */
+export function isSideEffect(segment) {
+  let words = segment.trim().split(/\s+/);
+  // Leading VAR=value assignments and env wrappers don't change which command runs.
+  while (words.length && (/^[A-Za-z_]\w*=/.test(words[0]) || words[0] === "cross-env")) words = words.slice(1);
+  const [cmd, ...rest] = words;
+  const positional = [];
+  for (let i = 0; i < rest.length; i++) {
+    if (PM_VALUE_FLAGS.has(rest[i]) && PMS.has(cmd)) i++;
+    else if (!rest[i].startsWith("-")) positional.push(rest[i]);
+  }
+  if (PMS.has(cmd)) {
+    let [sub, ...args] = positional;
+    if (sub === "workspace") [sub, ...args] = args.slice(1); // yarn workspace <name> <script>
+    const after = (word) => rest.slice(rest.indexOf(word) + 1).join(" ");
+    if (cmd === "npx") return sub ? isSideEffect(`${sub} ${after(sub)}`) : false;
+    if (sub === "exec" || sub === "dlx") return args.length ? isSideEffect(`${args[0]} ${after(args[0])}`) : false;
+    if (sub === "run" || sub === "run-script") sub = args[0];
+    // `pnpm db:push` and `yarn deploy` run scripts without "run"; `pnpm prisma ...` runs a binary.
+    if (sub && Object.hasOwn(SIDE_EFFECT_TOOLS, sub)) return isSideEffect(`${sub} ${after(sub)}`);
+    return SIDE_EFFECT.test(sub || "");
+  }
+  if (!Object.hasOwn(SIDE_EFFECT_TOOLS, cmd) || rest.includes("--dry-run")) return false;
+  if (cmd === "vercel" && rest.includes("--prod") && positional[0] !== "build") return true;
+  return SIDE_EFFECT_TOOLS[cmd].test(positional.join(" "));
+}
 const SKIP_DIRS = new Set(["node_modules", ".git", "docs", "dist", "build", "target", "out", "vendor", ".venv", "venv", "__pycache__", "examples", "test", "tests", ".github", "supabase"]);
 const PMS = new Set(["npm", "pnpm", "yarn", "npx"]);
 const SYSTEM = new Set(["node", "bash", "sh", "python", "python3", "go", "cargo", "git", "java", "cmd", "npm", "pnpm", "yarn", "npx", "corepack"]);
@@ -123,18 +169,22 @@ export function resolveBin(dir, name, roots = [dir]) {
 export function scriptSteps(script, { pm = "npm", name = "build", dir = ".", roots } = {}) {
   const warnings = [];
   const fallback = () => {
-    if (/run\s+(db:|migrate|deploy|publish|seed)/.test(script)) warnings.push(`"${name}" contains a side-effect step but uses shell syntax 1MIND cannot split; running it as-is`);
+    if (script.split(/&&|\|\||[;|]/).some(isSideEffect)) warnings.push(`"${name}" contains a side-effect step but uses shell syntax 1MIND cannot split; running it as-is`);
     return { steps: [[pm, ["run", name]]], warnings };
   };
   if (/[|;<>`$"'()]/.test(script.replace(/&&/g, "")) || /\|\|/.test(script)) return fallback();
   const steps = [];
   for (const seg of script.split("&&").map((s) => s.trim()).filter(Boolean)) {
     const [cmd, ...rest] = seg.split(/\s+/);
-    if (PMS.has(cmd) && rest[0] === "run" && SIDE_EFFECT.test(rest[1] || "")) {
+    if (isSideEffect(seg)) {
       warnings.push(`skipped side-effect step "${seg}"`);
       continue;
     }
     if (cmd === "node" && rest.length >= 2) {
+      if (isSideEffect(rest.slice(1).join(" "))) {
+        warnings.push(`skipped side-effect step "${seg}"`);
+        continue;
+      }
       const bin = rest[1].startsWith("-") ? null : resolveBin(dir, rest[1], roots);
       steps.push(bin ? ["node", [rest[0], "node", bin, ...rest.slice(2)]] : ["node", rest]);
       continue;

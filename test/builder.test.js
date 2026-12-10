@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { exec } from "../src/lib/jobs.js";
-import { detect, findComponents, classifyFiles, resolveBin, scriptSteps, plan, buildEnv, withoutSecrets, buildOrder, installStep, buildRepo, buildState } from "../src/lib/builder.js";
+import { detect, findComponents, classifyFiles, resolveBin, scriptSteps, plan, buildEnv, withoutSecrets, buildOrder, installStep, buildRepo, buildState, isSideEffect } from "../src/lib/builder.js";
 import { repoDir } from "../src/lib/github.js";
 
 function tree(files) {
@@ -172,4 +172,30 @@ test("cancelling a build does not record the product as failed", async () => {
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("deploys, migrations and publishes are recognised however they are spelled", () => {
+  for (const s of [
+    "npm run db:migrate", "npm run -s db:push", "pnpm db:migrate", "yarn deploy", "npm publish", "pnpm --filter web run deploy",
+    "yarn workspace api migrate", "prisma migrate deploy", "npx prisma db push --accept-data-loss", "pnpm exec prisma migrate deploy",
+    "pnpm prisma migrate deploy", "drizzle-kit push", "DATABASE_URL=x drizzle-kit migrate", "cross-env CI=1 wrangler deploy",
+    "wrangler pages deploy dist", "supabase db push", "vercel --prod", "firebase deploy --only hosting", "convex deploy", "eas submit -p ios",
+  ]) assert.equal(isSideEffect(s), true, s);
+  for (const s of [
+    "prisma generate", "npx prisma generate", "drizzle-kit generate", "wrangler deploy --dry-run --outdir dist", "wrangler types", "vercel build",
+    "vite build", "next build", "npm run build", "pnpm --filter deploy-tool build", "pnpm -r run build", "yarn build", "tsc -p publish.json",
+    "node scripts/seed-icons.mjs", "supabase gen types typescript", "constructor x", "npm install",
+  ]) assert.equal(isSideEffect(s), false, s);
+});
+
+test("a build script's migration and deploy steps are dropped, the rest still runs", () => {
+  const dir = withVite();
+  const { steps, warnings } = scriptSteps("prisma migrate deploy && vite build && wrangler deploy && node scripts/env.mjs drizzle-kit push", { dir });
+  assert.deepEqual(steps, [["node", ["node_modules/vite/bin/vite.js", "build"]]]);
+  assert.equal(warnings.length, 3);
+});
+
+test("a side effect inside shell syntax that cannot be split is warned about", () => {
+  const { warnings } = scriptSteps("vite build; prisma migrate deploy", { dir: withVite() });
+  assert.match(warnings[0], /side-effect step/);
 });
