@@ -389,7 +389,9 @@ function wireRepoButtons(root = document) {
   $$("[data-build]", root).forEach((b) => (b.onclick = (e) => { e.stopPropagation(); startJob(`/api/repos/${b.dataset.build}/build`, null, `Build ${b.dataset.build}`); }));
 }
 
+let drawerSeq = 0; // only the most recently opened repo may paint the drawer
 async function openRepo(name) {
+  const seq = ++drawerSeq;
   const r = state.ov.repos.find((x) => x.name === name);
   drawer.classList.add("open");
   drawer.innerHTML = `<div class="dh"><div><div class="mono dim up" style="font-size:10px">${esc(divName(r?.division))}</div><h2>${esc(r?.product || name)}</h2><div class="mono faint">${esc(name)}</div></div><span style="flex:1"></span><button class="iconbtn" id="dclose">ESC ✕</button></div><div class="empty">LOADING LIVE PICTURE…</div>`;
@@ -398,9 +400,10 @@ async function openRepo(name) {
   try {
     d = await api(`/api/repos/${encodeURIComponent(name)}`);
   } catch (e) {
-    drawer.querySelector(".empty").textContent = e.message;
+    if (seq === drawerSeq) drawer.querySelector(".empty").textContent = e.message;
     return;
   }
+  if (seq !== drawerSeq) return;
   const fs = (state.findings || []).filter((f) => f.target === name && f.status === "open");
   const alertCell = (v) => (v === null ? `<span class="faint">n/a</span>` : v ? `<b style="color:var(--crit)">${v}</b>` : "0");
   drawer.innerHTML = `<div class="dh"><div><div class="mono dim up" style="font-size:10px">${esc(divName(r?.division))}</div><h2>${esc(r?.product || name)}</h2><div class="mono faint">${esc(name)}</div></div><span style="flex:1"></span><button class="iconbtn" id="dclose">ESC ✕</button></div>
@@ -473,6 +476,7 @@ function wireJobRows() {
 async function viewRedteam() {
   const { findings, scope } = await api("/api/redteam");
   state.findings = findings;
+  if (state.view !== "redteam") return; // navigated away while loading
   const ov = state.ov;
   const pulled = ov.repos.filter((r) => r.local.pulled);
   const list = findings
@@ -562,6 +566,7 @@ async function assist(kind, text) {
 
 async function viewConjure() {
   const c = await api("/api/conjure");
+  if (state.view !== "conjure") return;
   const running = state.ov.jobs.find((j) => j.kind.startsWith("conjure") && j.status === "running");
   const previewBase = c.previewBase || `http://127.0.0.1:${c.previewPort}`;
   main.innerHTML = `
@@ -607,6 +612,7 @@ const newThread = () => "t" + Date.now().toString(36) + Math.random().toString(3
 
 async function viewOpenclaw() {
   const o = await api("/api/openclaw");
+  if (state.view !== "openclaw") return;
   if (o.error) {
     main.innerHTML = `<h1 class="view">OpenClaw</h1><div class="banner"><b>CONFIG</b><span>${esc(o.error)}</span></div>`;
     return;
@@ -746,6 +752,8 @@ async function paintJob() {
   } catch {
     return;
   }
+  // Another job was picked, or the view changed, while this one was loading.
+  if (j.id !== state.jobSel || !pane.isConnected) return;
   const logEl = $(".log", pane);
   const stick = !logEl || logEl.scrollTop + logEl.clientHeight >= logEl.scrollHeight - 30;
   pane.innerHTML = `<header>${stChip(j.status)} ${esc(j.title)}<span class="r"><span class="mono faint">${dur(j)}</span>${j.status === "running" ? `<button class="btn danger sm" id="cancel">Cancel</button>` : ""}</span></header>
@@ -776,6 +784,7 @@ function auditDetail(rest) {
 
 async function viewAudit() {
   const rows = await api("/api/audit");
+  if (state.view !== "audit") return;
   main.innerHTML = `
   <h1 class="view">Audit</h1>
   <div class="view-sub up">Append-only record of every action taken in 1MIND · data/audit.jsonl</div>
