@@ -70,6 +70,12 @@ export function createCustomRouter(entry, { env = process.env, fetch: fetchImpl 
       if (res.ok) {
         if (!anthropic) return { model, response: res };
         const j = await res.json().catch(() => null);
+        if (!Array.isArray(j?.content)) {
+          // A 200 that is not a Messages reply (a proxy's HTML page) must not read as an empty answer.
+          cool.set(model, now() + 60_000);
+          last = `${model}: unreadable reply`;
+          continue;
+        }
         return { model, response: new Response(JSON.stringify(fromAnthropic(j)), { headers: { "content-type": "application/json" } }) };
       }
       const text = await res.text().catch(() => "");

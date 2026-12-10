@@ -26,6 +26,7 @@ export function toAnthropic(body, model) {
       if (blocks.length) push("assistant", blocks);
     } else if (text(m.content)) push("user", [{ type: "text", text: text(m.content) }]);
   }
+  // No `temperature`: current Claude models reject it with a 400.
   const tools = (body.tools || []).map((t) => ({ name: t.function?.name, description: t.function?.description || "", input_schema: t.function?.parameters || { type: "object" } }));
   return {
     model,
@@ -33,7 +34,6 @@ export function toAnthropic(body, model) {
     messages: out,
     ...(system.length ? { system: system.join("\n\n") } : {}),
     ...(tools.length ? { tools } : {}),
-    ...(body.temperature != null ? { temperature: body.temperature } : {}),
   };
 }
 

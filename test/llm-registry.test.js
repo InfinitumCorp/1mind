@@ -1,3 +1,4 @@
+import Anthropic from "@anthropic-ai/sdk";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { validateEntry, loadProviderEntries } from "../src/lib/llm-config.js";
@@ -94,4 +95,25 @@ test("a failing custom provider fails over to the next one (chat and Conjure)", 
   assert.equal(m.content[0].text, "from b");
   assert.equal(fo.name, "b");
   await assert.rejects(aiChat({ env: { ...env, AI_PROVIDERS_JSON: JSON.stringify([JSON.parse(env.AI_PROVIDERS_JSON)[0]]) }, fetch, google: null }).chat([]), GoogleUnavailable);
+});
+
+test("a rate-limited or overloaded Claude falls through to the next provider; a bad request does not", async () => {
+  const apiError = (status) => Anthropic.APIError.generate(status, {}, "boom", new Headers());
+  const claude = (err) => ({ name: "claude", model: "c", turn: async () => Promise.reject(err) });
+  const backup = { name: "backup", model: "b", turn: async () => ({ content: [], stop_reason: "end_turn" }) };
+  for (const err of [apiError(429), apiError(529), apiError(500), new Anthropic.APIConnectionError({ message: "offline" })]) {
+    const fo = new FailoverProvider([claude(err), backup]);
+    await fo.turn({});
+    assert.equal(fo.name, "backup", String(err.status ?? err.message));
+  }
+  for (const err of [apiError(400), new Anthropic.APIUserAbortError(), new TypeError("bug")]) {
+    await assert.rejects(new FailoverProvider([claude(err), backup]).turn({}), (e) => e === err);
+  }
+});
+
+test("anthropic adapter sends no temperature and treats a non-Messages 200 as unavailable", async () => {
+  assert.equal("temperature" in toAnthropic({ temperature: 0.2, messages: [] }, "claude-x"), false);
+  const entry = validateEntry({ name: "claude", kind: "anthropic", baseUrl: "https://api.anthropic.com/v1", apiKeyEnv: "ANT", smart: ["claude-x"] }).entry;
+  const r = createCustomRouter(entry, { env: { ANT: "ak" }, fetch: async () => new Response("<html>captive portal</html>") });
+  await assert.rejects(r.chat([{ role: "user", content: "hi" }]), GoogleUnavailable);
 });
