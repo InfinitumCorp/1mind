@@ -53,9 +53,13 @@ export function getFindings() {
   return load("findings", []);
 }
 
+/** The same secret in the same file, whichever line it is on now. */
+const sameSecret = (f) => `${f.title}|${String(f.location || "").replace(/:\d+$/, "")}|${f.fp}`;
+
 /**
  * Replace all findings from (module, target) with a fresh set, keeping triage status of ones still
- * present. `unchecked(finding)` is true for an earlier finding this run could not look at again;
+ * present. A finding with a fingerprint (`fp`) is followed when its line moves, and a different
+ * value on a triaged line starts out open. `unchecked(finding)` is true for an earlier finding this run could not look at again;
  * it stays as it was.
  */
 function commitFindings(module, target, fresh, unchecked = () => false) {
@@ -64,13 +68,25 @@ function commitFindings(module, target, fresh, unchecked = () => false) {
   const kept = all.filter((f) => !(f.module === module && f.target === target));
   const now = new Date().toISOString();
   const seen = new Map();
-  for (const f of fresh) {
+  const claimed = new Set();
+  const entries = fresh.map((f) => {
     const hash = crypto.createHash("sha1").update(`${module}|${target}|${f.title}|${f.location || ""}`).digest("hex").slice(0, 12);
     // Two alerts can share a title and file (code scanning); each needs its own id to be triaged.
     const n = (seen.get(hash) || 0) + 1;
     seen.set(hash, n);
     const key = n > 1 ? `${hash}-${n}` : hash;
-    const old = prior.get(key);
+    let old = prior.get(key);
+    if (old?.fp && f.fp && old.fp !== f.fp) old = undefined;
+    if (old) claimed.add(old);
+    return { f, key, old };
+  });
+  // Only after every finding still on its own line has claimed it: the ones that moved.
+  for (const e of entries) {
+    if (e.old || !e.f.fp) continue;
+    e.old = [...prior.values()].find((p) => p.fp && !claimed.has(p) && sameSecret(p) === sameSecret(e.f));
+    if (e.old) claimed.add(e.old);
+  }
+  for (const { f, key, old } of entries) {
     kept.push({ id: key, key, module, target, firstSeen: old?.firstSeen || now, lastSeen: now, status: old?.status || "open", ...f });
   }
   const ids = new Set(kept.map((f) => f.id));
@@ -109,8 +125,10 @@ const SKIP_EXT = /\.(png|jpe?g|gif|webp|ico|svg|pdf|zip|gz|woff2?|ttf|otf|mp4|mo
 const PLACEHOLDER = /(example|placeholder|your[_-]|xxxx|changeme|dummy|test|<.*>|\$\{|process\.env)/i;
 
 const mask = (s) => (s.length <= 8 ? "****" : s.slice(0, 6) + "…" + "*".repeat(6));
+/** Tells two matches apart without storing either. */
+const fingerprint = (s) => crypto.createHash("sha256").update(s).digest("hex").slice(0, 16);
 
-/** Secret-pattern hits in one file's text: [{ severity, title, location, detail }], values masked. */
+/** Secret-pattern hits in one file's text: [{ severity, title, location, detail, fp }], values masked. */
 export function secretsIn(rel, text) {
   const out = [];
   const lines = text.split("\n");
@@ -121,7 +139,7 @@ export function secretsIn(rel, text) {
       const m = line.match(re);
       if (!m) continue;
       if (severity === "medium" && PLACEHOLDER.test(line)) continue;
-      out.push({ severity, title: `${name} in source`, location: `${rel}:${i + 1}`, detail: `match ${mask(m[0])}` });
+      out.push({ severity, title: `${name} in source`, location: `${rel}:${i + 1}`, detail: `match ${mask(m[0])}`, fp: fingerprint(m[0]) });
     }
   }
   return out;

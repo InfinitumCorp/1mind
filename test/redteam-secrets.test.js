@@ -1,6 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { secretsIn } from "../src/lib/redteam.js";
+import fs from "node:fs";
+import path from "node:path";
+import { secretsIn, scanSecrets, getFindings, triage } from "../src/lib/redteam.js";
+import { repoDir } from "../src/lib/github.js";
 
 // Assembled at run time so this file does not trip a secret scanner itself.
 const run = "a1B2c3D4".repeat(6);
@@ -23,4 +26,30 @@ test("hits carry the line number and never the value", () => {
   const [f] = secretsIn("cfg.js", `ok\nk = ${"sk-"}${run}`);
   assert.equal(f.location, "cfg.js:2");
   assert.ok(!f.detail.includes(run));
+});
+
+test("triage follows a secret that moves, and does not carry over to a different one", async () => {
+  const name = `zz-triage-test-${process.pid}`;
+  const dir = repoDir(name);
+  fs.mkdirSync(path.join(dir, ".git"), { recursive: true });
+  const file = path.join(dir, "cfg.js");
+  const key = (tail) => `k = ${"sk-"}${tail.repeat(6)}`;
+  const ctx = { exec: async () => ({ stdout: "cfg.js\0" }), log: () => {} };
+  const scan = async (...lines) => {
+    fs.writeFileSync(file, lines.join("\n"));
+    await scanSecrets(name, ctx);
+    return getFindings().filter((f) => f.target === name).map((f) => [f.location, f.status]).sort();
+  };
+  try {
+    await scan(key("a1B2c3D4"));
+    triage(getFindings().find((f) => f.target === name).id, "false-positive");
+
+    assert.deepEqual(await scan("// new line", "// another", key("a1B2c3D4")), [["cfg.js:3", "false-positive"]]);
+    // A new secret lands where the triaged one was, which moves down.
+    assert.deepEqual(await scan("//", "//", key("z9Y8x7W6"), key("a1B2c3D4")), [["cfg.js:3", "open"], ["cfg.js:4", "false-positive"]]);
+    // The triaged one is replaced in place.
+    assert.deepEqual(await scan("//", "//", "//", key("q5R6s7T8")), [["cfg.js:4", "open"]]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
