@@ -106,6 +106,7 @@ $("#theme").onclick = () => {
 };
 
 document.addEventListener("keydown", (e) => {
+  if (e.ctrlKey || e.metaKey || e.altKey) return; // browser shortcuts such as Ctrl+1
   if (/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName)) return;
   const map = { 1: "overview", 2: "products", 3: "pipeline", 4: "redteam", 5: "conjure", 6: "openclaw", 7: "jobs", 8: "audit" };
   if (map[e.key]) location.hash = map[e.key];
@@ -223,6 +224,7 @@ function drawGraph(canvas, ov) {
   const tip = $("#tip");
 
   function tick() {
+    if (!canvas.isConnected) return; // the view moved on: stop animating a canvas nobody can see
     if (alpha > 0.005) {
       for (let i = 0; i < nodes.length; i++) for (let j = i + 1; j < nodes.length; j++) {
         const a = nodes[i], b = nodes[j];
