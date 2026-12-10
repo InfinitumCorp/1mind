@@ -10,7 +10,7 @@ import crypto from "node:crypto";
 import { load, save, audit } from "./store.js";
 import { httpError } from "./http-body.js";
 import { noteGeo } from "./geo.js";
-import { listRepos, repoDir, owner, api, validRepo, branchProtection } from "./github.js";
+import { listRepos, repoDir, owner, api, apiAll, validRepo, branchProtection } from "./github.js";
 
 /* ---------- scope ---------- */
 
@@ -190,7 +190,7 @@ export async function scanSecrets(repo, { exec, log, signal }) {
  */
 export const unanswered = (r) => Boolean(r?.error) && (!/HTTP (403|404|410|451)/.test(r.error) || /rate limit/i.test(r.error));
 
-const GITHUB = { api, owner, listRepos };
+const GITHUB = { api, apiAll, owner, listRepos };
 
 /** The JSON report of `npm audit` / `pnpm audit`. Throws when the audit itself did not run. */
 export function auditReport(tool, stdout) {
@@ -209,7 +209,7 @@ export async function scanDeps(repo, { exec, log }, gh = GITHUB) {
   if (!fs.existsSync(path.join(dir, ".git"))) throw new Error(`${repo} is not pulled; pull it first`);
   const out = [];
   const o = await gh.owner();
-  const alerts = await gh.api(`repos/${o}/${repo}/dependabot/alerts?state=open&per_page=100`);
+  const alerts = await gh.apiAll(`repos/${o}/${repo}/dependabot/alerts?state=open&per_page=100`);
   if (Array.isArray(alerts)) {
     for (const a of alerts) {
       const sev = (a.security_advisory?.severity || "medium").toLowerCase();
@@ -262,9 +262,9 @@ export async function scanPosture({ log, signal }, gh = GITHUB) {
     if (!r.private) out.push({ severity: "medium", title: "Repository is public", detail: "Confirm this product is meant to be public." });
     const prot = await branchProtection(gh.api, `repos/${o}/${r.name}`, r.defaultBranch);
     if (!prot.protected) out.push({ severity: "low", title: `Default branch '${r.defaultBranch}' is unprotected`, detail: "No branch protection: force-push and direct pushes allowed." });
-    const sa = await gh.api(`repos/${o}/${r.name}/secret-scanning/alerts?state=open&per_page=100`);
+    const sa = await gh.apiAll(`repos/${o}/${r.name}/secret-scanning/alerts?state=open&per_page=100`);
     if (Array.isArray(sa)) for (const a of sa) out.push({ severity: "critical", title: `GitHub secret scanning: ${a.secret_type_display_name || a.secret_type}`, location: a.html_url, url: a.html_url });
-    const cs = await gh.api(`repos/${o}/${r.name}/code-scanning/alerts?state=open&per_page=100`);
+    const cs = await gh.apiAll(`repos/${o}/${r.name}/code-scanning/alerts?state=open&per_page=100`);
     if (Array.isArray(cs)) for (const a of cs) out.push({ severity: (a.rule?.security_severity_level || "medium").toLowerCase(), title: `Code scanning: ${a.rule?.description}`, location: a.most_recent_instance?.location?.path, url: a.html_url });
     const failed = [...prot.answers, sa, cs].find(unanswered);
     if (failed) {

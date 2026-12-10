@@ -3,15 +3,14 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { repoDir } from "../src/lib/github.js";
+import { repoDir, apiAll } from "../src/lib/github.js";
 import { scanPosture, scanDeps, getFindings, triage, unanswered, auditReport, records } from "../src/lib/redteam.js";
 
 const repo = { name: "acc-repo", private: true, archived: false, defaultBranch: "main" };
-const github = (answers) => ({
-  owner: async () => "o",
-  listRepos: async () => [repo],
-  api: async (route) => answers[route.includes("/protection") ? "protection" : route.includes("/rules/") ? "rules" : route.includes("secret-scanning") ? "secrets" : "code"],
-});
+const github = (answers) => {
+  const api = async (route) => answers[route.includes("/protection") ? "protection" : route.includes("/rules/") ? "rules" : route.includes("secret-scanning") ? "secrets" : "code"];
+  return { owner: async () => "o", listRepos: async () => [repo], api, apiAll: api };
+};
 const log = () => {};
 const mine = () => getFindings().filter((f) => f.target === repo.name);
 const alert = { rule: { description: "SQL injection", security_severity_level: "high" }, most_recent_instance: { location: { path: "a.js" } } };
@@ -53,6 +52,15 @@ test("a branch protected only by a ruleset is not reported unprotected", async (
   assert.equal(unprotected(), 0);
 });
 
+test("alert lists are read to the last page, and a failed read is not a short list", async () => {
+  let asked;
+  const pages = await apiAll("repos/o/r/dependabot/alerts?per_page=100", async (args) => ((asked = args), [[1, 2], [3]]));
+  assert.deepEqual(pages, [1, 2, 3]);
+  assert.ok(asked.includes("--paginate") && asked.includes("--slurp"));
+  const down = { error: "gh: Server Error (HTTP 502)" };
+  assert.equal(await apiAll("repos/o/r/code-scanning/alerts", async () => down), down);
+});
+
 test("a failed package audit throws instead of reading as clean", () => {
   assert.throws(() => auditReport("npm", ""), /earlier findings kept/);
   assert.throws(() => auditReport("npm", '{"error":{"code":"ENOTFOUND","summary":"registry unreachable"}}'), /registry unreachable/);
@@ -77,7 +85,7 @@ test("a local audit during a Dependabot outage keeps the Dependabot findings and
   fs.writeFileSync(path.join(dir, "package-lock.json"), "{}");
   try {
     const deps = () => getFindings().filter((f) => f.module === "deps" && f.target === name);
-    const gh = (alerts) => ({ owner: async () => "o", api: async () => alerts });
+    const gh = (alerts) => ({ owner: async () => "o", apiAll: async () => alerts });
     const exec = async () => ({ stdout: '{"vulnerabilities":{"left-pad":{"severity":"moderate","range":"<2"}}}' });
     const advisory = { dependency: { package: { name: "lodash" }, manifest_path: "package-lock.json" }, security_advisory: { severity: "high", summary: "prototype pollution", ghsa_id: "GHSA-x" } };
     await scanDeps(name, { exec, log }, gh([advisory]));

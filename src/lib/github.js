@@ -46,7 +46,17 @@ async function ghJson(args, { allowFail = false } = {}) {
   }
 }
 
-export const api = (route) => ghJson(["api", "-H", "Accept:application/vnd.github+json", route], { allowFail: true });
+const apiArgs = (route) => ["api", "-H", "Accept:application/vnd.github+json", route];
+export const api = (route) => ghJson(apiArgs(route), { allowFail: true });
+
+/**
+ * Every page of a list endpoint as one array; `api` alone stops at the first page. A page that
+ * fails makes the whole result `{ error }`, so a partial list is never mistaken for all of it.
+ */
+export async function apiAll(route, run = ghJson) {
+  const pages = await run([...apiArgs(route), "--paginate", "--slurp"], { allowFail: true });
+  return Array.isArray(pages) ? pages.flat() : pages;
+}
 
 let repoCache = { at: 0, data: null };
 export async function listRepos({ fresh = false } = {}) {
