@@ -27,9 +27,12 @@ export function createCustomRouter(entry, { env = process.env, fetch: fetchImpl 
     if (found && now() - found.at < 6 * 3600_000) return found.ids;
     let ids = [];
     try {
-      const r = await fetchImpl(`${entry.baseUrl}/models`, { headers: headers(), signal: signal ?? AbortSignal.timeout(15_000) });
+      const limit = AbortSignal.timeout(15_000);
+      const r = await fetchImpl(`${entry.baseUrl}/models`, { headers: headers(), signal: signal ? AbortSignal.any([signal, limit]) : limit });
       if (r.ok) ids = ((await r.json())?.data || []).map((m) => String(m.id || "")).filter((id) => id && !NOT_CHAT.test(id));
-    } catch {}
+    } catch (e) {
+      if (signal?.aborted) throw e; // a cancelled run says nothing about the provider's models
+    }
     found = { at: ids.length ? now() : now() - 6 * 3600_000 + 60_000, ids };
     return ids;
   }

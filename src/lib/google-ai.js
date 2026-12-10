@@ -148,7 +148,8 @@ export function createGoogleAI({ env = process.env, fetch: fetchImpl = globalThi
     if (cache && now() - cache.at < LIST_TTL) return cache.ranked;
     let out;
     try {
-      const r = await fetchImpl(`${BASE}/models?pageSize=200`, { headers: { "x-goog-api-key": key }, signal: signal ?? AbortSignal.timeout(15_000) });
+      const limit = AbortSignal.timeout(15_000);
+      const r = await fetchImpl(`${BASE}/models?pageSize=200`, { headers: { "x-goog-api-key": key }, signal: signal ? AbortSignal.any([signal, limit]) : limit });
       if (!r.ok) {
         const text = await r.text().catch(() => "");
         if (r.status === 400 && /location is not supported/i.test(text)) hostUntil = now() + GEO_COOLDOWN;
@@ -157,7 +158,8 @@ export function createGoogleAI({ env = process.env, fetch: fetchImpl = globalThi
       const j = await r.json();
       out = rankModels(j.models);
       if (!out.smart.length && !out.fast.length) throw new Error("no usable models");
-    } catch {
+    } catch (e) {
+      if (signal?.aborted) throw e; // a cancelled run must not leave the fallback list cached
       let fb = null;
       try {
         const a = JSON.parse(env.GEMINI_MODELS_JSON || "null");

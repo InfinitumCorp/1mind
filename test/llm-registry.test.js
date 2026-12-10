@@ -117,3 +117,35 @@ test("anthropic adapter sends no temperature and treats a non-Messages 200 as un
   const r = createCustomRouter(entry, { env: { ANT: "ak" }, fetch: async () => new Response("<html>captive portal</html>") });
   await assert.rejects(r.chat([{ role: "user", content: "hi" }]), GoogleUnavailable);
 });
+
+test("the process keeps one router per configured provider, so cooldowns outlive a run", () => {
+  const before = process.env.AI_PROVIDERS_JSON;
+  process.env.AI_PROVIDERS_JSON = JSON.stringify([{ name: "local", kind: "openai", baseUrl: "http://127.0.0.1:9/v1", smart: ["m"] }]);
+  try {
+    const first = customRouters({ warn() {} })[0].router;
+    assert.equal(customRouters({ warn() {} })[0].router, first);
+    process.env.AI_PROVIDERS_JSON = JSON.stringify([{ name: "local", kind: "openai", baseUrl: "http://127.0.0.1:9/v1", smart: ["other"] }]);
+    assert.notEqual(customRouters({ warn() {} })[0].router, first);
+  } finally {
+    if (before === undefined) delete process.env.AI_PROVIDERS_JSON;
+    else process.env.AI_PROVIDERS_JSON = before;
+  }
+});
+
+test("a run cancelled during model discovery does not blank the model list for the next run", async () => {
+  let calls = 0;
+  const ctl = new AbortController();
+  const fetch = async (url, init) => {
+    if (url.endsWith("/models")) {
+      if (++calls === 1) {
+        ctl.abort();
+        init.signal.throwIfAborted();
+      }
+      return json({ data: [{ id: "big-1" }] });
+    }
+    return oa("ok");
+  };
+  const r = createCustomRouter(validateEntry({ ...MISTRAL, smart: "auto", fast: "auto", apiKeyEnv: undefined }).entry, { env: {}, fetch });
+  await assert.rejects(r.chat([{ role: "user", content: "x" }], { signal: ctl.signal }), { name: "AbortError" });
+  assert.equal(await r.chat([{ role: "user", content: "x" }]), "ok");
+});
