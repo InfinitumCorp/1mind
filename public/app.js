@@ -590,13 +590,17 @@ async function viewConjure() {
     <td class="row" style="flex-wrap:nowrap"><a class="btn ghost sm" style="display:inline-flex;align-items:center;text-decoration:none" target="_blank" rel="noopener" href="${previewBase}/${encodeURIComponent(d.dir)}/">Open</a><a class="btn ghost sm" style="display:inline-flex;align-items:center;text-decoration:none" href="/api/conjure/download?dir=${encodeURIComponent(d.dir)}">Zip</a><button class="btn ghost sm" data-refine="${esc(d.dir)}" ${running ? "disabled" : ""}>Refine</button></td></tr>`).join("") || `<tr><td colspan="7"><div class="empty">NOTHING CONJURED YET</div></td></tr>`}
   </tbody></table></div></div>`;
   const mock = () => $("#mock").checked;
+  // The poll re-renders this view when a job changes: keep what has been typed.
+  const box = $("#intent");
+  box.value = state.intentDraft || "";
+  box.oninput = () => (state.intentDraft = box.value);
   $("#go").onclick = async () => {
     const intent = $("#intent").value.trim();
     if (!intent) return toast("Describe what to build", true);
     const mention = ASSIST_SCALVS.test(intent) && !ASSIST_CONJURE.test(intent) ? "scalvs" : ASSIST_CONJURE.test(intent) ? "conjure" : null;
     if (mention) return assist(mention, intent);
     const j = await startJob("/api/conjure", { intent, mock: mock() }, "Conjure");
-    if (j?.id) { state.jobSel = j.id; location.hash = "jobs"; }
+    if (j?.id) { state.intentDraft = ""; state.jobSel = j.id; location.hash = "jobs"; }
   };
   $$("[data-refine]").forEach((b) => (b.onclick = async () => {
     const change = prompt(`Change to apply to ${b.dataset.refine}:`);
@@ -825,6 +829,7 @@ window.addEventListener("hashchange", () => { closeDrawer(); render(); });
 
 // Live updates: poll state; re-render views that show job state while things are running.
 let lastSig = "";
+let stale = false; // jobs changed while someone was typing; re-render once they leave the field
 let booted = false;
 setInterval(async () => {
   try {
@@ -840,7 +845,11 @@ setInterval(async () => {
   }
   const sig = state.ov.jobs.map((j) => j.id + j.status).join();
   if (state.view === "jobs") return paintJob().then(() => sig !== lastSig && viewJobs()).finally(() => (lastSig = sig));
-  if (sig !== lastSig && ["pipeline", "products", "conjure", "openclaw"].includes(state.view) && !document.activeElement?.matches("input,textarea,select")) render();
+  if (sig !== lastSig) stale = true;
+  if (stale && !document.activeElement?.matches("input,textarea,select")) {
+    stale = false;
+    if (["pipeline", "products", "conjure", "openclaw"].includes(state.view)) render();
+  }
   if (sig !== lastSig) state.findings = (await api("/api/redteam")).findings;
   lastSig = sig;
 }, 2500);
