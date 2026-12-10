@@ -170,6 +170,11 @@ test("the running server gates, parses, and reports errors per contract", async 
     assert.equal(scanned?.status, "failed");
     assert.match(scanned.result.error, /not pulled/);
 
+    // The same goes for a fleet surface scan with no domain in scope.
+    const nothing = await api("/api/redteam/scan", { method: "POST", headers: { ...headers, "content-type": "application/json", "x-1mind": "1" }, body: JSON.stringify({ module: "surface", target: "*" }) });
+    assert.equal(nothing.status, 400);
+    assert.match((await nothing.json()).error, /nothing to scan/);
+
     // A full Conjure run against the offline mock provider, then the zip download.
     const started = await api("/api/conjure", { method: "POST", headers: { ...headers, "content-type": "application/json", "x-1mind": "1" }, body: JSON.stringify({ intent: "counter demo", mock: true }) });
     assert.equal(started.status, 202);

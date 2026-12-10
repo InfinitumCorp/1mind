@@ -260,6 +260,7 @@ route("POST", "/api/redteam/scan", async (_, b) => {
     return startJob({ kind: `redteam-${module}`, title: `Red team · ${module} · ${fleet ? "all pulled repos" : target}`, target }, async (ctx) => {
       let n = 0;
       const targets = await repoTargets();
+      if (!targets.length) throw new Error("no repo is pulled, so there is nothing to scan");
       const failed = [];
       for (const r of targets) {
         if (ctx.signal.aborted) throw new Error("cancelled");
@@ -279,6 +280,7 @@ route("POST", "/api/redteam/scan", async (_, b) => {
   if (module === "posture") return startJob({ kind: "redteam-posture", title: "Red team · GitHub posture · all repos" }, (ctx) => rt.scanPosture(ctx));
   if (module === "surface") {
     const domains = fleet ? rt.getScope().domains.map((d) => d.domain) : [target];
+    if (!domains.length) throw httpError(400, "no domain is in the authorized scope, so there is nothing to scan");
     for (const d of domains) if (!rt.getScope().domains.some((x) => x.domain === d)) throw httpError(403, `${d} is not in the authorized scope`);
     return startJob({ kind: "redteam-surface", title: `Red team · external surface · ${fleet ? `${domains.length} domains` : target}`, target }, async (ctx) => {
       let n = 0;
