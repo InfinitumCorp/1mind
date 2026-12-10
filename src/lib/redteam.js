@@ -96,7 +96,8 @@ const SECRET_RULES = [
   ["critical", "AWS access key ID", /\b(AKIA|ASIA)[0-9A-Z]{16}\b/],
   ["critical", "GitHub token", /\b(ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36}\b|\bgithub_pat_[A-Za-z0-9_]{60,}\b/],
   ["critical", "Anthropic API key", /\bsk-ant-[A-Za-z0-9_-]{20,}/],
-  ["critical", "OpenAI API key", /\bsk-(proj-)?[A-Za-z0-9_-]{32,}/],
+  // Either a known prefix or an unbroken run: "sk-" also starts CSS classes, and Anthropic keys have their own rule.
+  ["critical", "OpenAI API key", /\bsk-(?:(?:proj|svcacct|admin|or-v1)-[A-Za-z0-9_-]{32,}|[A-Za-z0-9]{32,})/],
   ["critical", "Stripe live secret", /\b(sk|rk)_live_[A-Za-z0-9]{20,}/],
   ["critical", "Private key block", /-----BEGIN (RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY( BLOCK)?-----/],
   ["high", "Slack token", /\bxox[abprs]-[A-Za-z0-9-]{10,}/],
@@ -108,6 +109,23 @@ const SKIP_EXT = /\.(png|jpe?g|gif|webp|ico|svg|pdf|zip|gz|woff2?|ttf|otf|mp4|mo
 const PLACEHOLDER = /(example|placeholder|your[_-]|xxxx|changeme|dummy|test|<.*>|\$\{|process\.env)/i;
 
 const mask = (s) => (s.length <= 8 ? "****" : s.slice(0, 6) + "…" + "*".repeat(6));
+
+/** Secret-pattern hits in one file's text: [{ severity, title, location, detail }], values masked. */
+export function secretsIn(rel, text) {
+  const out = [];
+  const lines = text.split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (line.length > 4000) continue;
+    for (const [severity, name, re] of SECRET_RULES) {
+      const m = line.match(re);
+      if (!m) continue;
+      if (severity === "medium" && PLACEHOLDER.test(line)) continue;
+      out.push({ severity, title: `${name} in source`, location: `${rel}:${i + 1}`, detail: `match ${mask(m[0])}` });
+    }
+  }
+  return out;
+}
 
 export async function scanSecrets(repo, { exec, log }) {
   const dir = repoDir(repo);
@@ -135,17 +153,7 @@ export async function scanSecrets(repo, { exec, log }) {
       continue;
     }
     if (text.includes("\0")) continue;
-    const lines = text.split("\n");
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i];
-      if (line.length > 4000) continue;
-      for (const [severity, name, re] of SECRET_RULES) {
-        const m = line.match(re);
-        if (!m) continue;
-        if (severity === "medium" && PLACEHOLDER.test(line)) continue;
-        out.push({ severity, title: `${name} in source`, location: `${rel}:${i + 1}`, detail: `match ${mask(m[0])}` });
-      }
-    }
+    out.push(...secretsIn(rel, text));
   }
   const n = commitFindings("secrets", repo, out);
   log(`${n} finding(s)`);
