@@ -100,6 +100,35 @@ function killTree(child) {
 }
 process.on("exit", () => children.forEach(killTree));
 
+/** Longest unfinished line held back; past this it is logged as it stands. */
+const MAX_PENDING = 8 * 1024;
+
+/**
+ * Hands `emit` whole lines only. A child's output arrives in pipe-sized chunks that can end
+ * mid-line, and logging each chunk as it came split one line into two log entries.
+ */
+export function lineBuffer(emit) {
+  let pending = "";
+  return {
+    push(s) {
+      pending += s;
+      const cut = Math.max(pending.lastIndexOf("\n"), pending.lastIndexOf("\r"));
+      if (cut >= 0) {
+        emit(pending.slice(0, cut + 1));
+        pending = pending.slice(cut + 1);
+      }
+      if (pending.length > MAX_PENDING) {
+        emit(pending);
+        pending = "";
+      }
+    },
+    flush() {
+      if (pending) emit(pending);
+      pending = "";
+    },
+  };
+}
+
 const aborted = () => Object.assign(new Error("The operation was aborted"), { name: "AbortError", code: "ABORT_ERR" });
 
 /**
@@ -125,23 +154,27 @@ export function exec(cmd, args = [], { cwd, log = () => {}, signal, env, capture
     };
     let out = "";
     let err = "";
+    const outLines = lineBuffer(log);
+    const errLines = lineBuffer((l) => log(l, "stderr"));
     // Decode as a stream: a multibyte character can be split across two chunks.
     child.stdout.setEncoding("utf8");
     child.stderr.setEncoding("utf8");
     child.stdout.on("data", (s) => {
       if (capture) out += s;
-      else log(s);
+      else outLines.push(s);
     });
     child.stderr.on("data", (s) => {
       err += s;
       if (err.length > STDERR_TAIL) err = err.slice(-STDERR_TAIL);
-      if (!capture || !quiet) log(s, "stderr");
+      if (!capture || !quiet) errLines.push(s);
     });
     child.on("error", (e) => {
       settled();
       reject(e);
     });
     child.on("close", (code) => {
+      outLines.flush();
+      errLines.flush();
       settled();
       if (signal?.aborted) reject(aborted());
       else if (code === 0 || allowFail) resolve({ code, stdout: out, stderr: err });

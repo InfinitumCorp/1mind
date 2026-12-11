@@ -75,3 +75,25 @@ test("exec keeps only the tail of a noisy child's stderr, ending with its last l
   assert.equal(r.stderr.trim().split("\n").pop(), "the real error");
   await assert.rejects(exec(process.execPath, ["-e", script], { quiet: true, capture: true }), /the real error/);
 });
+
+test("exec logs whole lines even when the child's output arrives split mid-line", async () => {
+  const script = `process.stdout.write("hello wo"); setTimeout(() => { process.stdout.write("rld\\nsecond"); setTimeout(() => process.stdout.write(" line"), 50); }, 50);`;
+  const lines = [];
+  await exec(process.execPath, ["-e", script], { quiet: true, log: (l, level = "info") => lines.push([level, String(l)]) });
+  assert.deepEqual(lines.map(([, l]) => l.replace(/\n$/, "")), ["hello world", "second line"]);
+});
+
+test("lineBuffer holds a partial line until its end and flushes the rest", async () => {
+  const { lineBuffer } = await import("../src/lib/jobs.js");
+  const got = [];
+  const b = lineBuffer((s) => got.push(s));
+  b.push("ab");
+  b.push("c\nd");
+  assert.deepEqual(got, ["abc\n"]);
+  b.push("e\r");
+  b.push("\nf");
+  b.flush();
+  assert.deepEqual(got, ["abc\n", "de\r", "\n", "f"]);
+  b.push("x".repeat(9000));
+  assert.equal(got.at(-1).length, 9000, "an endless line is not held back forever");
+});
