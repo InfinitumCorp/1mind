@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { cidConfig, startSignIn, finishSignIn, isOwner } from "../src/lib/cid.js";
+import { cidConfig, startSignIn, finishSignIn, isOwner, safeNext } from "../src/lib/cid.js";
 
 const base = { issuer: "https://id.example", clientId: "1mind", redirectUri: "http://127.0.0.1:7777/auth/cid/callback", secret: "s3cret" };
 const cookieOf = (setCookie) => Object.fromEntries([setCookie.split(";")[0].split("=").map((v, i, a) => (i ? a.slice(1).join("=") : v))].map(([k, v]) => [k, v]));
@@ -58,4 +58,12 @@ test("ownerMatch returns the CID_OWNERS entry that let the profile in", async ()
   assert.equal(ownerMatch({ cid: "cid_abc" }, owners), "cid_abc");
   assert.equal(ownerMatch({ cid: "cid_other", email: "x@y.z" }, owners), null);
   assert.equal(ownerMatch(null, owners), null);
+});
+
+test("safeNext keeps same-site paths and refuses anything a browser could read as another host", () => {
+  assert.equal(safeNext("/repos?x=1"), "/repos?x=1");
+  assert.equal(safeNext(undefined), "/");
+  for (const bad of ["//evil.example", "/\\evil.example", "/\t/evil.example", "/\n/evil.example", "/\r\n/x", "https://evil.example", "/\x7f"]) {
+    assert.equal(safeNext(bad), "/", JSON.stringify(bad));
+  }
 });

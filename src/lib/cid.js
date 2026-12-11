@@ -110,7 +110,9 @@ export function ownerMatch(profile, owners) {
 /** True when the profile is allowed in. An empty owner list lets nobody in. */
 export const isOwner = (profile, owners) => ownerMatch(profile, owners) !== null;
 
-function safeNext(next) {
+// Browsers drop tabs and newlines from a URL, so "/\t/evil.example" would act as
+// "//evil.example": refuse control characters as well as "//" and backslashes.
+export function safeNext(next) {
   const s = String(next || "/");
-  return s.startsWith("/") && !s.startsWith("//") && !s.includes("\\") ? s : "/";
+  return s.startsWith("/") && !s.startsWith("//") && !/[\\\x00-\x1f\x7f]/.test(s) ? s : "/";
 }
