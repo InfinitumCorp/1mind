@@ -60,7 +60,7 @@ export interface ConjureClient {
   handleMention(text: string, options?: PredictOptions & { wait?: boolean; onProgress?: (p: LivePrediction) => void; signal?: AbortSignal }): Promise<{ prediction: LivePrediction | null; text: string } | null>;
 }
 
-export declare function createConjure(options: { url: string; key: string; fetch?: typeof fetch; timeoutMs?: number; pollMs?: number }): ConjureClient;
+export declare function createConjure(options: { url: string; key: string; fetch?: typeof fetch; timeoutMs?: number; pollMs?: number; requestTimeoutMs?: number }): ConjureClient;
 export type ConjureRouteHandler = (request: Request, who: { user?: string | null; context?: string }) => Promise<Response | null>;
 export declare function createConjureRoutes(options: { conjure: ConjureClient | null; secret: string; prefix?: string; source?: string }): ConjureRouteHandler;
 export declare function toWebRequest(req: AsyncIterable<Uint8Array> & { method?: string; url?: string; headers: Record<string, string | string[] | undefined> }, base?: string): Promise<Request>;

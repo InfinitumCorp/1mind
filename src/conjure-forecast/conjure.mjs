@@ -63,27 +63,40 @@ export function formatForecast(prediction) {
   return lines.join("\n");
 }
 
+// Removes its abort listener when the timer fires: wait() sleeps up to ~200 times on one signal.
 const sleep = (ms, signal) => new Promise((resolve, reject) => {
-  const t = setTimeout(resolve, ms);
-  signal?.addEventListener("abort", () => { clearTimeout(t); reject(signal.reason ?? new Error("aborted")); }, { once: true });
+  if (signal?.aborted) return reject(signal.reason ?? new Error("aborted"));
+  const onAbort = () => { clearTimeout(t); reject(signal.reason ?? new Error("aborted")); };
+  const t = setTimeout(() => { signal?.removeEventListener("abort", onAbort); resolve(); }, ms);
+  signal?.addEventListener("abort", onAbort, { once: true });
 });
 
 /**
- * @param {{ url: string, key: string, fetch?: typeof fetch, timeoutMs?: number, pollMs?: number }} options
+ * @param {{ url: string, key: string, fetch?: typeof fetch, timeoutMs?: number, pollMs?: number, requestTimeoutMs?: number }} options
  */
-export function createConjure({ url, key, fetch: fetchImpl = globalThis.fetch, timeoutMs = 300_000, pollMs = 1500 } = {}) {
+export function createConjure({ url, key, fetch: fetchImpl = globalThis.fetch, timeoutMs = 300_000, pollMs = 1500, requestTimeoutMs = 30_000 } = {}) {
   if (!url) throw new Error("createConjure: url is required (CONJURE_URL)");
   if (!key) throw new Error("createConjure: key is required (CONJURE_PRODUCT_KEY)");
   const base = String(url).replace(/\/+$/, "");
 
   async function call(method, path, body, signal) {
-    const res = await fetchImpl(`${base}${path}`, {
-      method,
-      headers: { authorization: `Bearer ${key}`, accept: "application/json", ...(body ? { "content-type": "application/json" } : {}) },
-      body: body ? JSON.stringify(body) : undefined,
-      signal,
-    });
-    const text = await res.text();
+    // Each request gets its own limit: a Conjure server that never answers must not hang the product.
+    const limit = AbortSignal.timeout(requestTimeoutMs);
+    const both = signal ? (AbortSignal.any ? AbortSignal.any([signal, limit]) : signal) : limit;
+    let res, text;
+    try {
+      res = await fetchImpl(`${base}${path}`, {
+        method,
+        headers: { authorization: `Bearer ${key}`, accept: "application/json", ...(body ? { "content-type": "application/json" } : {}) },
+        body: body ? JSON.stringify(body) : undefined,
+        signal: both,
+      });
+      text = await res.text();
+    } catch (err) {
+      if (signal?.aborted) throw err; // the caller cancelled: not a Conjure failure
+      if (limit.aborted || err?.name === "TimeoutError") throw new ConjureApiError("Conjure took too long to answer.", 504, null);
+      throw new ConjureApiError("Couldn't reach Conjure.", 502, null);
+    }
     let data;
     try { data = text ? JSON.parse(text) : null; } catch { data = { error: text }; }
     if (!res.ok) throw new ConjureApiError(data?.error || `Conjure API ${res.status}`, res.status, data);
@@ -202,7 +215,7 @@ export function createConjureRoutes({ conjure, secret, prefix = "/api/conjure", 
       }
       return reply(404, { error: "not found" });
     } catch (err) {
-      if (err instanceof ConjureApiError) return reply(err.status === 429 ? 429 : 502, { error: err.message });
+      if (err instanceof ConjureApiError) return reply(err.status === 429 || err.status === 504 ? err.status : 502, { error: err.message });
       throw err;
     }
   };
