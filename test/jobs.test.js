@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { exec, startJob, cancelJob, getJob, listJobs } from "../src/lib/jobs.js";
+import { exec, startJob, cancelJob, getJob, listJobs, STDERR_TAIL } from "../src/lib/jobs.js";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function until(cond, ms = 30000) {
@@ -65,4 +65,13 @@ test("a running job is never evicted from the list", async () => {
   assert.ok(getJob(long.id), "running job was evicted");
   assert.ok(listJobs().length <= 307);
   release();
+});
+
+test("exec keeps only the tail of a noisy child's stderr, ending with its last line", async () => {
+  const script = `for (let i = 0; i < 2000; i++) process.stderr.write("warning line " + i + " " + "x".repeat(100) + "\\n"); process.stderr.write("the real error\\n"); process.exit(3);`;
+  const r = await exec(process.execPath, ["-e", script], { allowFail: true, quiet: true, capture: true });
+  assert.equal(r.code, 3);
+  assert.ok(r.stderr.length <= STDERR_TAIL, `stderr kept ${r.stderr.length} chars`);
+  assert.equal(r.stderr.trim().split("\n").pop(), "the real error");
+  await assert.rejects(exec(process.execPath, ["-e", script], { quiet: true, capture: true }), /the real error/);
 });

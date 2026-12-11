@@ -73,6 +73,9 @@ export function startJob({ kind, title, target }, fn) {
   return job;
 }
 
+/** stderr kept per child: callers only read its last lines, and a noisy build can print megabytes. */
+export const STDERR_TAIL = 64 * 1024;
+
 const SAFE_ARG = /^[\w@:./=,+\-#~^]+$/;
 const SHIMS = new Set(["npm", "npx", "pnpm", "yarn", "corepack"]);
 
@@ -131,6 +134,7 @@ export function exec(cmd, args = [], { cwd, log = () => {}, signal, env, capture
     });
     child.stderr.on("data", (s) => {
       err += s;
+      if (err.length > STDERR_TAIL) err = err.slice(-STDERR_TAIL);
       if (!capture || !quiet) log(s, "stderr");
     });
     child.on("error", (e) => {
