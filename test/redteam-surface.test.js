@@ -94,3 +94,37 @@ test("a certificate expiring soon stays one finding, with its triage, as the day
   assert.equal(soon()[0].status, "accepted");
   assert.equal(soon()[0].firstSeen, first.firstSeen);
 });
+
+test("a subdomain inherits CAA and DMARC from its parent domain", async () => {
+  const sub = "app.inherit-test.example.org";
+  addDomain(sub, { operator: "test", attestation: true });
+  const subTitles = () => getFindings().filter((f) => f.target === sub).map((f) => f.title);
+  const asked = [];
+  // Records only on the parent: _dmarc.app.* holds an unrelated TXT, which is not a DMARC policy.
+  const parentOnly = (failParent) => ({
+    ...leaking,
+    resolve: async (fn, name) => {
+      asked.push(`${fn} ${name}`);
+      if (fn === "resolve4") return ["192.0.2.1"];
+      if (failParent && name.endsWith("inherit-test.example.org") && !name.startsWith("app.") && !name.startsWith("_dmarc.app.")) {
+        throw Object.assign(new Error("ETIMEOUT"), { code: "ETIMEOUT" });
+      }
+      if (fn === "resolveCaa") return name === "example.org" ? [{ critical: 0, issue: "letsencrypt.org" }] : [];
+      if (fn === "resolveTxt" && name === `_dmarc.${sub}`) return [["google-site-verification=x"]];
+      if (fn === "resolveTxt" && name === "_dmarc.inherit-test.example.org") return [["v=DMARC1; p=reject"]];
+      return [];
+    },
+  });
+  await scanSurface(sub, { log, signal: new AbortController().signal }, parentOnly(false));
+  assert.ok(!subTitles().includes("No CAA record"), "CAA on example.org covers the subdomain");
+  assert.ok(!subTitles().includes("No DMARC record"), "DMARC on the parent covers the subdomain");
+  assert.ok(!asked.includes("resolveCaa org"), "the walk stops before the top-level domain");
+
+  // With no records anywhere both are reported; a failed parent lookup later does not clear them.
+  await scanSurface(sub, { log, signal: new AbortController().signal }, { ...leaking, resolve: async (fn) => (fn === "resolve4" ? ["192.0.2.1"] : []) });
+  assert.ok(subTitles().includes("No CAA record"));
+  assert.ok(subTitles().includes("No DMARC record"));
+  await scanSurface(sub, { log, signal: new AbortController().signal }, parentOnly(true));
+  assert.ok(subTitles().includes("No CAA record"), "unknown is not fixed");
+  assert.ok(subTitles().includes("No DMARC record"), "unknown is not fixed");
+});

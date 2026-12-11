@@ -374,10 +374,24 @@ export async function scanSurface(domain, { log, signal }, net = SURFACE) {
     const txt = await q("resolveTxt");
     if (!txt) keep(titled(/^No SPF record$/));
     if (txt && !txt.some((t) => t.join("").startsWith("v=spf1"))) out.push({ severity: "low", title: "No SPF record", detail: "Domain can be spoofed in email." });
-    const dmarc = await q("resolveTxt", `_dmarc.${domain}`);
+    // DMARC and CAA are inherited from parent domains: a scoped "app.example.com" is covered by
+    // records on example.com (DMARC organizational-domain fallback, RFC 7489 6.6.3; CAA tree
+    // climbing, RFC 8659 3). Walk up to the last two labels; a failed lookup on the way is "unknown".
+    const inherited = async (fn, prefix = "", keepIf = () => true) => {
+      const labels = domain.split(".");
+      for (let i = 0; i < labels.length - 1; i++) {
+        const r = await q(fn, prefix + labels.slice(i).join("."));
+        if (r === null) return null;
+        const found = r.filter(keepIf);
+        if (found.length) return found;
+      }
+      return [];
+    };
+    // Only a "v=DMARC1" TXT is a policy; other TXT at _dmarc (or a wildcard) must not stop the walk.
+    const dmarc = await inherited("resolveTxt", "_dmarc.", (t) => /^v=DMARC1(;|\s|$)/i.test([].concat(t).join("").trim()));
     if (!dmarc) keep(titled(/^No DMARC record$/));
     if (dmarc?.length === 0) out.push({ severity: "low", title: "No DMARC record", detail: "Add _dmarc TXT with p=quarantine or p=reject." });
-    const caa = await q("resolveCaa");
+    const caa = await inherited("resolveCaa");
     if (!caa) keep(titled(/^No CAA record$/));
     if (caa?.length === 0) out.push({ severity: "info", title: "No CAA record", detail: "Any CA can issue certificates for this domain." });
   } catch (e) {
