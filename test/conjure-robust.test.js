@@ -209,3 +209,21 @@ test("an empty model reply is not sent back as an empty assistant turn", async (
   assert.equal(r.verification.ok, true);
   assert.ok(sent.every((m) => typeof m.content === "string" || m.content.length > 0));
 });
+
+test("a <script> written from inside a script or left in a comment does not unbalance the page", async () => {
+  const ws = await new Workspace(await tmp()).init();
+  await ws.write("index.html", page(`<!-- <script src="old.js"> --><script>document.write('<script src="x.js"><\\/script>');</script>`));
+  assert.deepEqual((await verifyWorkspace(ws)).results.filter((r) => !r.ok), []);
+  await ws.write("index.html", page(`<script>let a = 1;`));
+  const [bad] = (await verifyWorkspace(ws)).results.filter((r) => !r.ok);
+  assert.match(bad.detail, /unbalanced <script> tags \(1 open, 0 close\)/);
+});
+
+test("an inline module's missing local import is a missing file", async () => {
+  const ws = await new Workspace(await tmp()).init();
+  await ws.write("app.js", "export const x = 1;\n");
+  await ws.write("index.html", page(`<script type="module">import { x } from "./app.js"; import "./gone.js";</script>`));
+  const failed = (await verifyWorkspace(ws)).results.filter((r) => !r.ok);
+  assert.equal(failed.length, 1);
+  assert.match(failed[0].detail, /missing files: \.\/gone\.js$/);
+});

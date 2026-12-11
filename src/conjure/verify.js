@@ -31,9 +31,15 @@ function checkHtml(src) {
   if (!/<\/html>\s*$/i.test(src.trim())) problems.push("document does not end with </html>");
   if (!/<title>[^<]+<\/title>/i.test(src)) problems.push("missing or empty <title>");
   if (!/<meta[^>]+viewport/i.test(src)) problems.push("missing viewport meta tag");
-  const opens = (src.match(/<script\b/gi) || []).length;
-  const closes = (src.match(/<\/script>/gi) || []).length;
-  if (opens !== closes) problems.push(`unbalanced <script> tags (${opens} open, ${closes} close)`);
+  // A script element ends at its first </script>; a "<script" inside it ('<script src=x><\/script>'
+  // in a document.write) or inside an HTML comment is text, not another tag.
+  const markup = stripComments(src);
+  const element = /<script\b[^>]*>[\s\S]*?<\/script\s*>/gi;
+  const elements = (markup.match(element) || []).length;
+  const rest = markup.replace(element, "");
+  const opens = (rest.match(/<script\b/gi) || []).length;
+  const closes = (rest.match(/<\/script\s*>/gi) || []).length;
+  if (opens || closes) problems.push(`unbalanced <script> tags (${elements + opens} open, ${elements + closes} close)`);
   return problems;
 }
 
@@ -230,9 +236,11 @@ export async function verifyWorkspace(workspace, expected = []) {
       const src = await workspace.read(f);
       const problems = checkHtml(src);
       results.push({ file: f, check: "html", ok: problems.length === 0, detail: problems.join("; ") });
-      const missing = missingRefs(f, htmlRefs(src), files);
-      results.push({ file: f, check: "links", ok: missing.length === 0, detail: missing.length ? `points to missing files: ${missing.join(", ")}` : "" });
       const scripts = extractInlineScripts(src);
+      // An inline module's imports resolve against the page, like its src/href attributes.
+      const imports = scripts.filter((s) => s.module).flatMap((s) => jsRefs(s.code));
+      const missing = missingRefs(f, [...htmlRefs(src), ...imports], files);
+      results.push({ file: f, check: "links", ok: missing.length === 0, detail: missing.length ? `points to missing files: ${missing.join(", ")}` : "" });
       for (let i = 0; i < scripts.length; i++) {
         const r = await checkScript(scripts[i], `${path.basename(f)}.${i}`);
         results.push({ file: `${f}#script${i + 1}`, check: "js-syntax", ...r });
