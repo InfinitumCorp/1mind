@@ -30,8 +30,8 @@ const SIDE_EFFECT_TOOLS = {
   "sequelize-cli": /^db:/,
   payload: /^migrate\b/,
   supabase: /^(db (push|reset)|migration up|functions deploy|secrets set)\b/,
+  vercel: /^(deploy|promote)\b/, // judged by vercelDeploys: a bare `vercel` deploys too
   wrangler: /^(deploy|publish|pages (deploy|publish)|d1 (execute|migrations apply)|secret put)\b/,
-  vercel: /^(deploy|promote)\b/,
   netlify: /^deploy\b/,
   firebase: /^deploy\b/,
   convex: /^deploy\b/,
@@ -87,8 +87,25 @@ export function isSideEffect(segment, scripts = null, seen = new Set()) {
     return Boolean(sub) && !otherPkg && scriptHasSideEffect(sub, scripts, seen);
   }
   if (!Object.hasOwn(SIDE_EFFECT_TOOLS, cmd) || rest.includes("--dry-run")) return false;
-  if (cmd === "vercel" && rest.includes("--prod") && positional[0] !== "build") return true;
+  if (cmd === "vercel") return vercelDeploys(rest);
   return SIDE_EFFECT_TOOLS[cmd].test(positional.join(" "));
+}
+/** Vercel options whose value is the next word (`vercel --scope team build`). */
+const VERCEL_VALUE_FLAGS = new Set(["--cwd", "-A", "--local-config", "-Q", "--global-config", "-S", "--scope", "-t", "--token", "-e", "--env", "-b", "--build-env", "-m", "--meta", "--target", "--regions", "--archive"]);
+/** Vercel subcommands that change nothing on Vercel. Any other first word (or none) is a deploy: `vercel` deploys by default. */
+const VERCEL_SAFE = new Set(["build", "dev", "pull", "help", "whoami", "inspect", "ls", "list", "logs"]);
+
+/** True when a `vercel ...` command (its arguments after `vercel`) deploys or changes a Vercel project. */
+export function vercelDeploys(rest) {
+  if (rest.some((w) => ["--version", "-v", "--help", "-h"].includes(w))) return false;
+  const positional = [];
+  for (let i = 0; i < rest.length; i++) {
+    if (VERCEL_VALUE_FLAGS.has(rest[i])) i++;
+    else if (!rest[i].startsWith("-")) positional.push(rest[i]);
+  }
+  const [sub, next] = positional;
+  if (sub === "env") return !["pull", "ls", "list"].includes(next);
+  return !VERCEL_SAFE.has(sub);
 }
 const SKIP_DIRS = new Set(["node_modules", ".git", "docs", "dist", "build", "target", "out", "vendor", ".venv", "venv", "__pycache__", "examples", "test", "tests", ".github", "supabase"]);
 const PMS = new Set(["npm", "pnpm", "yarn", "npx"]);

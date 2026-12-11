@@ -223,6 +223,17 @@ test("deploys, migrations and publishes are recognised however they are spelled"
   ]) assert.equal(isSideEffect(s), false, s);
 });
 
+test("vercel deploys by default: only its read-only and local subcommands pass", () => {
+  for (const s of [
+    "vercel", "vercel --prebuilt", "vercel ./dist --yes", "npx vercel --prebuilt --token x", "vercel --scope team", "vercel redeploy abc",
+    "vercel rollback", "vercel remove old --yes", "vercel alias set a b", "vercel env add FOO production", "pnpm vercel", "vercel --prod",
+  ]) assert.equal(isSideEffect(s), true, s);
+  for (const s of [
+    "vercel build", "vercel build --prod", "vercel --scope team build", "vercel -t x pull --yes", "vercel env pull .env.local", "vercel dev",
+    "vercel --version", "npx vercel whoami", "vercel inspect url",
+  ]) assert.equal(isSideEffect(s), false, s);
+});
+
 test("a build script's migration and deploy steps are dropped, the rest still runs", () => {
   const dir = withVite();
   const { steps, warnings } = scriptSteps("prisma migrate deploy && vite build && wrangler deploy && node scripts/env.mjs drizzle-kit push", { dir });
