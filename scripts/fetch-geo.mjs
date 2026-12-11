@@ -82,21 +82,29 @@ async function readBody(res, maxBytes, label) {
   return buf;
 }
 
-async function getBuf(fetchImpl, url, maxBytes) {
-  const res = await fetchImpl(url, {
-    redirect: "follow",
-    headers: { "user-agent": "1MIND-geo-fetch" },
-  });
-  return readBody(res, maxBytes, url);
+/** One download, headers and body, within `timeoutMs`: a stalled connection fails instead of hanging. */
+async function getBuf(fetchImpl, url, maxBytes, timeoutMs) {
+  const signal = AbortSignal.timeout(timeoutMs);
+  try {
+    const res = await fetchImpl(url, {
+      redirect: "follow",
+      headers: { "user-agent": "1MIND-geo-fetch" },
+      signal,
+    });
+    return await readBody(res, maxBytes, url);
+  } catch (e) {
+    if (signal.aborted) throw new Error(`GET ${url} timed out after ${Math.round(timeoutMs / 1000)}s`);
+    throw e;
+  }
 }
 
-export async function fetchGeo({ lock, destDir, fetchImpl = globalThis.fetch } = {}) {
+export async function fetchGeo({ lock, destDir, fetchImpl = globalThis.fetch, timeoutMs = 5 * 60 * 1000 } = {}) {
   if (!lock?.datasets?.length) throw new Error("lockfile has no datasets");
   fs.mkdirSync(destDir, { recursive: true });
   const saved = [];
   for (const entry of lock.datasets) {
     assertEntry(entry);
-    const sumBuf = await getBuf(fetchImpl, entry.sha256sumUrl, SUM_MAX);
+    const sumBuf = await getBuf(fetchImpl, entry.sha256sumUrl, SUM_MAX, timeoutMs);
     const official = parseOfficialSum(sumBuf.toString("utf8"), entry.asset);
     if (official !== entry.sha256.toLowerCase()) {
       throw new Error(`checksum mismatch for ${entry.name}: official .sha256sum ${official} does not match lockfile ${entry.sha256.toLowerCase()}`);
@@ -104,7 +112,7 @@ export async function fetchGeo({ lock, destDir, fetchImpl = globalThis.fetch } =
     const tmp = path.join(destDir, `.${entry.name}.partial`);
     const finalPath = path.join(destDir, entry.name);
     try {
-      const buf = await getBuf(fetchImpl, entry.url, DAT_MAX);
+      const buf = await getBuf(fetchImpl, entry.url, DAT_MAX, timeoutMs);
       const actual = crypto.createHash("sha256").update(buf).digest("hex");
       assertChecksums({ name: entry.name, actual, official, locked: entry.sha256 });
       fs.writeFileSync(tmp, buf);

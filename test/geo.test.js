@@ -335,3 +335,16 @@ test("real v2fly datasets decode when fetched", () => {
   const cats = sites.lookup("www.google.com").categories;
   assert.ok(cats.length > 0, "expected at least one geosite category for www.google.com");
 });
+
+test("fetch script gives up on a stalled download instead of hanging", async () => {
+  const dest = fs.mkdtempSync(path.join(os.tmpdir(), "geo-fetch-stall-"));
+  const ip = sampleLock(Buffer.from("geoip-bytes"), "geoip.dat", "v2fly/geoip", "geoip.dat");
+  // Like real fetch: never answers, but rejects when its signal aborts.
+  const stalled = (_url, init) =>
+    new Promise((_, reject) => init?.signal?.addEventListener("abort", () => reject(init.signal.reason)));
+  await assert.rejects(
+    () => fetchGeo({ lock: { datasets: [ip.entry] }, destDir: dest, fetchImpl: stalled, timeoutMs: 50 }),
+    /timed out/,
+  );
+  assert.equal(fs.existsSync(path.join(dest, "geoip.dat")), false);
+});
