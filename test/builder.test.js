@@ -227,6 +227,19 @@ test("deploys, migrations and publishes are recognised however they are spelled"
   ]) assert.equal(isSideEffect(s), false, s);
 });
 
+test("package runners: pinned versions, -p/--package and bun are seen through", () => {
+  for (const s of [
+    "npx wrangler@3 deploy", "npx vercel@latest --prod", "npx prisma@5.22.0 migrate deploy", "npx -y supabase@1 db push",
+    "npx -p vercel vercel", "npx -p wrangler@3 wrangler deploy", "npx --package @prisma/cli@5 prisma migrate deploy",
+    "pnpm dlx wrangler@latest deploy", "pnpm dlx --package vercel@33 vercel --prod", "yarn dlx -p drizzle-kit drizzle-kit push",
+    "bunx wrangler deploy", "bunx vercel@latest", "bun x prisma migrate deploy", "bun run deploy", "bun run db:push",
+  ]) assert.equal(isSideEffect(s), true, s);
+  for (const s of [
+    "npx wrangler@3 types", "npx -p vercel vercel build", "npx prisma@5 generate", "pnpm dlx --package wrangler wrangler types",
+    "bunx vercel build", "bun x prisma generate", "bun run build", "npx @biomejs/biome@1 check .",
+  ]) assert.equal(isSideEffect(s), false, s);
+});
+
 test("vercel deploys by default: only its read-only and local subcommands pass", () => {
   for (const s of [
     "vercel", "vercel --prebuilt", "vercel ./dist --yes", "npx vercel --prebuilt --token x", "vercel --scope team", "vercel redeploy abc",

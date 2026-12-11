@@ -87,17 +87,20 @@ export function isSideEffect(segment, scripts = null, seen = new Set()) {
   }
   const [cmd, ...rest] = words;
   const positional = [];
+  const at = []; // index in rest of each positional word
+  // `npx -p <pkg> <bin>` / `pnpm dlx --package <pkg> <bin>`: the package is not the command that runs.
+  const runner = cmd === "npx" || cmd === "bunx" || rest.some((w) => w === "dlx" || w === "exec" || w === "x");
   for (let i = 0; i < rest.length; i++) {
-    if (PM_VALUE_FLAGS.has(rest[i]) && PMS.has(cmd)) i++;
-    else if (!rest[i].startsWith("-")) positional.push(rest[i]);
+    if (PMS.has(cmd) && (PM_VALUE_FLAGS.has(rest[i]) || (runner && (rest[i] === "-p" || rest[i] === "--package")))) i++;
+    else if (!rest[i].startsWith("-")) positional.push(rest[i]), at.push(i);
   }
   if (PMS.has(cmd)) {
     let [sub, ...args] = positional;
     if (sub === "workspace") [sub, ...args] = args.slice(1); // yarn workspace <name> <script>
-    const after = (word) => rest.slice(rest.indexOf(word) + 1).join(" ");
+    const after = (word) => rest.slice(at[positional.indexOf(word)] + 1).join(" ");
     const otherPkg = positional[0] === "workspace" || rest.some((w) => PM_OTHER_PKG.test(w));
-    if (cmd === "npx") return sub ? isSideEffect(`${sub} ${after(sub)}`) : false;
-    if (sub === "exec" || sub === "dlx") return args.length ? isSideEffect(`${args[0]} ${after(args[0])}`) : false;
+    if (cmd === "npx" || cmd === "bunx") return sub ? isSideEffect(`${binName(sub)} ${after(sub)}`) : false;
+    if (sub === "exec" || sub === "dlx" || (cmd === "bun" && sub === "x")) return args.length ? isSideEffect(`${binName(args[0])} ${after(args[0])}`) : false;
     if (sub === "run" || sub === "run-script") sub = args[0];
     // `pnpm db:push` and `yarn deploy` run scripts without "run"; `pnpm prisma ...` runs a binary.
     if (sub && Object.hasOwn(SIDE_EFFECT_TOOLS, sub)) return isSideEffect(`${sub} ${after(sub)}`);
@@ -108,6 +111,8 @@ export function isSideEffect(segment, scripts = null, seen = new Set()) {
   if (cmd === "vercel") return vercelDeploys(rest);
   return SIDE_EFFECT_TOOLS[cmd].test(positional.join(" "));
 }
+/** The command a package runner runs for a package spec: `wrangler@3` -> wrangler, `@scope/pkg@1` -> @scope/pkg. */
+const binName = (spec) => spec.replace(/(.)@[^/]*$/, "$1");
 /** Vercel options whose value is the next word (`vercel --scope team build`). */
 const VERCEL_VALUE_FLAGS = new Set(["--cwd", "-A", "--local-config", "-Q", "--global-config", "-S", "--scope", "-t", "--token", "-e", "--env", "-b", "--build-env", "-m", "--meta", "--target", "--regions", "--archive"]);
 /** Vercel subcommands that change nothing on Vercel. Any other first word (or none) is a deploy: `vercel` deploys by default. */
@@ -126,7 +131,7 @@ export function vercelDeploys(rest) {
   return !VERCEL_SAFE.has(sub);
 }
 const SKIP_DIRS = new Set(["node_modules", ".git", "docs", "dist", "build", "target", "out", "vendor", ".venv", "venv", "__pycache__", "examples", "test", "tests", ".github", "supabase"]);
-const PMS = new Set(["npm", "pnpm", "yarn", "npx"]);
+const PMS = new Set(["npm", "pnpm", "yarn", "npx", "bun", "bunx"]);
 const SYSTEM = new Set(["node", "bash", "sh", "python", "python3", "go", "cargo", "git", "java", "cmd", "npm", "pnpm", "yarn", "npx", "corepack"]);
 const BIN_PKG = { tsc: "typescript", "vue-tsc": "vue-tsc", next: "next", astro: "astro", vite: "vite", tsx: "tsx", esbuild: "esbuild" };
 const DOC_EXT = new Set(["md", "mdx", "txt", "rst", "pdf", "docx", "doc", "xlsx", "csv", "sql"]);
