@@ -498,12 +498,12 @@ async function viewRedteam() {
   </div>
   <div class="grid g-main" style="margin-top:12px">
     <div class="panel"><header>Findings · ${list.length}<span class="r">
-      <select class="f" id="rt-st">${["open", "accepted", "resolved", "false-positive", "all"].map((s) => `<option ${state.rtFilter === s ? "selected" : ""}>${s}</option>`).join("")}</select>
-      <select class="f" id="rt-sev">${["all", "critical", "high", "medium", "low", "info"].map((s) => `<option ${state.sevFilter === s ? "selected" : ""}>${s}</option>`).join("")}</select>
+      <select class="f" id="rt-st">${["open", "accepted", "resolved", "false-positive", "all"].map((s) => `<option value="${s}" ${state.rtFilter === s ? "selected" : ""}>${s}</option>`).join("")}</select>
+      <select class="f" id="rt-sev">${["all", "critical", "high", "medium", "low", "info"].map((s) => `<option value="${s}" ${state.sevFilter === s ? "selected" : ""}>${s}</option>`).join("")}</select>
     </span></header>
     <div class="body flush scroll"><table><thead><tr><th>Sev</th><th>Finding</th><th>Target</th><th>Module</th><th>Seen</th><th>Triage</th></tr></thead><tbody>
     ${list.map((f) => `<tr><td>${sevChip(f.severity)}</td><td>${f.url ? `<a href="${esc(f.url)}" target="_blank" rel="noopener">${esc(f.title)}</a>` : esc(f.title)}<div class="mono faint" style="font-size:10.5px">${esc(f.location || "")}${f.detail ? " · " + esc(f.detail) : ""}</div></td><td class="mono">${esc(f.target)}</td><td class="mono dim">${esc(f.module)}</td><td class="mono faint">${ago(f.lastSeen)}</td>
-      <td><select class="f" data-triage="${f.id}" style="height:22px;font-size:10px">${["open", "accepted", "resolved", "false-positive"].map((s) => `<option ${f.status === s ? "selected" : ""}>${s}</option>`).join("")}</select></td></tr>`).join("") || `<tr><td colspan="6"><div class="empty">NO FINDINGS IN THIS FILTER</div></td></tr>`}
+      <td><select class="f" data-triage="${f.id}" style="height:22px;font-size:10px">${["open", "accepted", "resolved", "false-positive"].map((s) => `<option value="${s}" ${f.status === s ? "selected" : ""}>${s}</option>`).join("")}</select></td></tr>`).join("") || `<tr><td colspan="6"><div class="empty">NO FINDINGS IN THIS FILTER</div></td></tr>`}
     </tbody></table></div></div>
     <div class="panel" style="align-self:start"><header>Authorized external scope</header><div class="body">
       ${scope.domains.map((d) => `<div class="row" style="justify-content:space-between;border-bottom:1px solid var(--line);padding:6px 0"><span class="mono">${esc(d.domain)}</span><span class="row"><span class="mono faint" style="font-size:10px">${esc(d.operator)} · ${ago(d.addedAt)}</span><button class="btn ghost sm" data-rmdom="${esc(d.domain)}">✕</button></span></div>`).join("") || `<div class="mono faint" style="font-size:11px">No external targets yet.</div>`}
@@ -660,7 +660,7 @@ async function viewOpenclaw() {
       <div class="panel"><header>Gateway log</header><div class="body flush scroll" style="max-height:38vh"><pre class="oc-log" id="oc-log">…</pre></div></div>
     </div>
     <div class="panel oc-chat"><header>Operator console<span class="r">
-      <select class="f sm" id="oc-agent">${agentOpts.map((a) => `<option ${a === oc.agent ? "selected" : ""}>${esc(a)}</option>`).join("")}</select>
+      <select class="f sm" id="oc-agent">${agentOpts.map((a) => `<option value="${esc(a)}" ${a === oc.agent ? "selected" : ""}>${esc(a)}</option>`).join("")}</select>
       <button class="btn ghost sm" id="oc-new" title="Start a new OpenClaw session">New thread</button></span></header>
       <div class="body oc-msgs" id="oc-msgs">${msgs}${oc.busy ? `<div class="oc-msg assistant"><div class="who mono">OPENCLAW</div><div class="txt faint">working…</div></div>` : ""}</div>
       <div class="body" style="border-top:1px solid var(--line);display:grid;gap:8px">
