@@ -373,7 +373,8 @@ export async function scanSurface(domain, { log, signal }, net = SURFACE) {
     if (a?.length === 0 && aaaa?.length === 0 && cname?.length === 0) out.push({ severity: "info", title: "Domain does not resolve" });
     const txt = await q("resolveTxt");
     if (!txt) keep(titled(/^No SPF record$/));
-    if (txt && !txt.some((t) => t.join("").startsWith("v=spf1"))) out.push({ severity: "low", title: "No SPF record", detail: "Domain can be spoofed in email." });
+    // RFC 7208 4.5: the version term is "v=spf1" (case-insensitive) ending in a space or the record end.
+    if (txt && !txt.some((t) => /^v=spf1(\s|$)/i.test([].concat(t).join("").trim()))) out.push({ severity: "low", title: "No SPF record", detail: "Domain can be spoofed in email." });
     // DMARC and CAA are inherited from parent domains: a scoped "app.example.com" is covered by
     // records on example.com (DMARC organizational-domain fallback, RFC 7489 6.6.3; CAA tree
     // climbing, RFC 8659 3). Walk up to the last two labels; a failed lookup on the way is "unknown".
@@ -474,6 +475,28 @@ export async function scanSurface(domain, { log, signal }, net = SURFACE) {
   const n = commitFindings("surface", domain, out, (f) => missed.some((match) => match(f)));
   log(`${n} finding(s)`);
   return { findings: n };
+}
+
+/**
+ * Scan several in-scope domains. One domain that fails (removed from scope mid-run, a bug in one
+ * check) is logged and skipped instead of failing the whole run; if none could be scanned, it fails.
+ */
+export async function scanSurfaces(domains, ctx, scan = scanSurface) {
+  let n = 0;
+  const failed = [];
+  for (const d of domains) {
+    if (ctx.signal?.aborted) throw new Error("cancelled");
+    ctx.log(`━━ ${d}`);
+    try {
+      n += (await scan(d, ctx)).findings;
+    } catch (e) {
+      if (ctx.signal?.aborted) throw new Error("cancelled");
+      ctx.log(e.message, "error");
+      failed.push({ domain: d, error: e.message });
+    }
+  }
+  if (failed.length && failed.length === domains.length) throw new Error(domains.length > 1 ? `no domain could be scanned: ${failed[0].error}` : failed[0].error);
+  return { findings: n, ...(failed.length ? { failed: failed.map((f) => f.domain) } : {}) };
 }
 
 export { validRepo };

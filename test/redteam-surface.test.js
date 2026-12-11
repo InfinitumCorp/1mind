@@ -1,7 +1,7 @@
 // An external-surface scan of a host that does not answer must not clear what an earlier scan saw.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { addDomain, scanSurface, getFindings, triage, head } from "../src/lib/redteam.js";
+import { addDomain, scanSurface, scanSurfaces, getFindings, triage, head } from "../src/lib/redteam.js";
 
 const domain = "surface-test.example.com";
 addDomain(domain, { operator: "test", attestation: true });
@@ -127,4 +127,32 @@ test("a subdomain inherits CAA and DMARC from its parent domain", async () => {
   await scanSurface(sub, { log, signal: new AbortController().signal }, parentOnly(true));
   assert.ok(subTitles().includes("No CAA record"), "unknown is not fixed");
   assert.ok(subTitles().includes("No DMARC record"), "unknown is not fixed");
+});
+
+test("the SPF version term is matched exactly and case-insensitively", async () => {
+  const withSpf = (spf) => ({ ...leaking, resolve: async (fn, name) => (fn === "resolve4" ? ["192.0.2.1"] : fn === "resolveTxt" && !name.startsWith("_dmarc") ? [[spf]] : []) });
+  await run(withSpf("v=spf10 -all"));
+  assert.ok(titles().includes("No SPF record"), "v=spf10 is not an SPF record");
+  await run(withSpf("V=SPF1 include:_spf.example.com -all"));
+  assert.ok(!titles().includes("No SPF record"), "upper case is a valid SPF record");
+  await run(withSpf("v=spf1"));
+  assert.ok(!titles().includes("No SPF record"), "a bare v=spf1 is a valid SPF record");
+});
+
+test("a fleet surface scan skips a domain that fails and still scans the rest", async () => {
+  const ctx = { log: () => {}, signal: new AbortController().signal };
+  const scan = async (d) => {
+    if (d === "gone.example.com") throw new Error("gone.example.com is not in the authorized scope");
+    return { findings: 2 };
+  };
+  assert.deepEqual(await scanSurfaces(["a.example.com", "gone.example.com", "b.example.com"], ctx, scan), { findings: 4, failed: ["gone.example.com"] });
+  await assert.rejects(scanSurfaces(["gone.example.com"], ctx, scan), /not in the authorized scope/);
+  const ac = new AbortController();
+  await assert.rejects(
+    scanSurfaces(["a.example.com", "b.example.com"], { ...ctx, signal: ac.signal }, async () => {
+      ac.abort();
+      throw new Error("cancelled");
+    }),
+    /cancelled/,
+  );
 });

@@ -282,14 +282,7 @@ route("POST", "/api/redteam/scan", async (_, b) => {
     const domains = fleet ? rt.getScope().domains.map((d) => d.domain) : [target];
     if (!domains.length) throw httpError(400, "no domain is in the authorized scope, so there is nothing to scan");
     for (const d of domains) if (!rt.getScope().domains.some((x) => x.domain === d)) throw httpError(403, `${d} is not in the authorized scope`);
-    return startJob({ kind: "redteam-surface", title: `Red team · external surface · ${fleet ? `${domains.length} domains` : target}`, target }, async (ctx) => {
-      let n = 0;
-      for (const d of domains) {
-        ctx.log(`━━ ${d}`);
-        n += (await rt.scanSurface(d, ctx)).findings;
-      }
-      return { findings: n };
-    });
+    return startJob({ kind: "redteam-surface", title: `Red team · external surface · ${fleet ? `${domains.length} domains` : target}`, target }, (ctx) => rt.scanSurfaces(domains, ctx));
   }
   throw httpError(400, "unknown module");
 });
