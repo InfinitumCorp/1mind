@@ -41,8 +41,29 @@ const SIDE_EFFECT_TOOLS = {
 /** Package-manager flags whose value is the next word, so it is not mistaken for a script name. */
 const PM_VALUE_FLAGS = new Set(["--filter", "-F", "--dir", "-C", "--prefix", "--workspace"]);
 
-/** True when one `&&` segment of a build script deploys, migrates or publishes something. */
-export function isSideEffect(segment) {
+/** Package-manager flags that point a command at another package, whose scripts are not ours to read. */
+const PM_OTHER_PKG = /^(--filter|-F|--dir|-C|--prefix|--workspace|--workspaces|-w|-ws|--workspace-root|-r|--recursive)(=|$)/;
+/** Splits a package script into its shell command segments. */
+const segments = (script) => script.split(/&&|\|\||[;|\n]/).map((s) => s.trim()).filter(Boolean);
+
+/**
+ * True when running the package script `name` (with the `pre`/`post` hooks npm runs around it)
+ * deploys, migrates or publishes something, following the scripts it runs in turn.
+ */
+export function scriptHasSideEffect(name, scripts, seen = new Set()) {
+  if (!scripts || seen.has(name)) return false;
+  seen.add(name);
+  return [`pre${name}`, name, `post${name}`].some(
+    (n) => Object.hasOwn(scripts, n) && typeof scripts[n] === "string" && segments(scripts[n]).some((s) => isSideEffect(s, scripts, seen)),
+  );
+}
+
+/**
+ * True when one `&&` segment of a build script deploys, migrates or publishes something. With the
+ * package's `scripts`, a segment that runs another of its scripts (`npm run ship`) is judged by what
+ * that script does, not only by its name.
+ */
+export function isSideEffect(segment, scripts = null, seen = new Set()) {
   let words = segment.trim().split(/\s+/);
   // Leading VAR=value assignments and env wrappers don't change which command runs.
   while (words.length && (/^[A-Za-z_]\w*=/.test(words[0]) || words[0] === "cross-env")) words = words.slice(1);
@@ -56,12 +77,14 @@ export function isSideEffect(segment) {
     let [sub, ...args] = positional;
     if (sub === "workspace") [sub, ...args] = args.slice(1); // yarn workspace <name> <script>
     const after = (word) => rest.slice(rest.indexOf(word) + 1).join(" ");
+    const otherPkg = positional[0] === "workspace" || rest.some((w) => PM_OTHER_PKG.test(w));
     if (cmd === "npx") return sub ? isSideEffect(`${sub} ${after(sub)}`) : false;
     if (sub === "exec" || sub === "dlx") return args.length ? isSideEffect(`${args[0]} ${after(args[0])}`) : false;
     if (sub === "run" || sub === "run-script") sub = args[0];
     // `pnpm db:push` and `yarn deploy` run scripts without "run"; `pnpm prisma ...` runs a binary.
     if (sub && Object.hasOwn(SIDE_EFFECT_TOOLS, sub)) return isSideEffect(`${sub} ${after(sub)}`);
-    return SIDE_EFFECT.test(sub || "");
+    if (SIDE_EFFECT.test(sub || "")) return true;
+    return Boolean(sub) && !otherPkg && scriptHasSideEffect(sub, scripts, seen);
   }
   if (!Object.hasOwn(SIDE_EFFECT_TOOLS, cmd) || rest.includes("--dry-run")) return false;
   if (cmd === "vercel" && rest.includes("--prod") && positional[0] !== "build") return true;
@@ -167,10 +190,12 @@ export function resolveBin(dir, name, roots = [dir]) {
  * Scripts with shell syntax beyond `&&` fall back to `<pm> run <name>` (`viaPm`), unless they
  * contain a side effect: that can't be cut out, so the script is not run at all (`blocked`).
  */
-export function scriptSteps(script, { pm = "npm", name = "build", dir = ".", roots } = {}) {
+export function scriptSteps(script, { pm = "npm", name = "build", dir = ".", roots, scripts = null } = {}) {
   const warnings = [];
+  // The script itself is already being judged: a `npm run build` inside it must not recurse into it.
+  const effectOf = (seg) => isSideEffect(seg, scripts, new Set([name]));
   const fallback = () => {
-    const effect = script.split(/&&|\|\||[;|\n]/).map((s) => s.trim()).find(isSideEffect);
+    const effect = segments(script).find(effectOf);
     if (effect) return { steps: [], warnings, blocked: `"${name}" not run: it has a side-effect step ("${effect}") inside shell syntax 1MIND cannot split` };
     return { steps: [[pm, ["run", name]]], warnings, viaPm: true };
   };
@@ -178,12 +203,12 @@ export function scriptSteps(script, { pm = "npm", name = "build", dir = ".", roo
   const steps = [];
   for (const seg of script.split("&&").map((s) => s.trim()).filter(Boolean)) {
     const [cmd, ...rest] = seg.split(/\s+/);
-    if (isSideEffect(seg)) {
+    if (effectOf(seg)) {
       warnings.push(`skipped side-effect step "${seg}"`);
       continue;
     }
     if (cmd === "node" && rest.length >= 2) {
-      if (isSideEffect(rest.slice(1).join(" "))) {
+      if (effectOf(rest.slice(1).join(" "))) {
         warnings.push(`skipped side-effect step "${seg}"`);
         continue;
       }
@@ -207,7 +232,7 @@ export function scriptSteps(script, { pm = "npm", name = "build", dir = ".", roo
  * them. Running the steps directly would otherwise skip the hooks (code generation, usually).
  */
 export function buildSteps(scripts, opts = {}) {
-  const [pre, main, post] = ["prebuild", "build", "postbuild"].map((name) => (scripts[name] ? scriptSteps(scripts[name], { ...opts, name }) : null));
+  const [pre, main, post] = ["prebuild", "build", "postbuild"].map((name) => (scripts[name] ? scriptSteps(scripts[name], { ...opts, name, scripts }) : null));
   const parts = [pre, main, post].filter(Boolean);
   const blocked = parts.find((p) => p.blocked)?.blocked;
   if (blocked) return { steps: [], warnings: parts.flatMap((p) => p.warnings), blocked };
@@ -325,7 +350,8 @@ async function buildComponent(dir, t, { exec, log, env }) {
         await run("npm", ["run", "build", "--workspaces", "--if-present"]);
       } else warnings.push("no build script; install only");
       if (t.scripts.typecheck) {
-        if (/^tsc\b/.test(t.scripts.typecheck) && !resolveBin(dir, "tsc")) warnings.push("typecheck skipped: it calls tsc but typescript is not installed");
+        if (scriptHasSideEffect("typecheck", t.scripts)) warnings.push(`typecheck skipped: "${t.pm} run typecheck" would run a deploy, migration or publish step`);
+        else if (/^tsc\b/.test(t.scripts.typecheck) && !resolveBin(dir, "tsc")) warnings.push("typecheck skipped: it calls tsc but typescript is not installed");
         else {
           try {
             await run(t.pm, ["run", "typecheck"]);

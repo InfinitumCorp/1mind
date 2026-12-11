@@ -217,3 +217,23 @@ test("prebuild and postbuild run around the build, without their deploys", () =>
   assert.deepEqual(blocked.steps, []);
   assert.match(blocked.blocked, /pre\/post hook/);
 });
+
+test("a build step that runs another package script is judged by what that script does", () => {
+  const dir = withVite();
+  const scripts = { build: "vite build && npm run ship", ship: "wrangler deploy", gen: "node scripts/gen.mjs", loop: "npm run loop2", loop2: "pnpm loop && vite build" };
+  const r = buildSteps(scripts, { dir });
+  assert.deepEqual(r.steps, [["node", ["node_modules/vite/bin/vite.js", "build"]]]);
+  assert.match(r.warnings[0], /skipped side-effect step "npm run ship"/);
+  // Nested twice, through a pre hook, and inside shell syntax that falls back to `npm run build`.
+  assert.equal(isSideEffect("yarn release-all", { "release-all": "npm run ship" }), true);
+  assert.equal(isSideEffect("npm run tidy", { pretidy: "prisma migrate deploy", tidy: "echo" }), true);
+  assert.match(buildSteps({ build: "vite build; npm run ship", ship: "firebase deploy" }, { dir }).blocked, /side-effect step/);
+  // Clean scripts, cycles, and scripts of other packages still run.
+  assert.equal(isSideEffect("npm run gen", scripts), false);
+  assert.equal(isSideEffect("npm run loop", scripts), false);
+  assert.equal(isSideEffect("pnpm --filter web run ship", scripts), false);
+  assert.deepEqual(buildSteps({ build: "npm run gen && vite build", gen: "node scripts/gen.mjs" }, { dir }).steps, [
+    ["npm", ["run", "gen"]],
+    ["node", ["node_modules/vite/bin/vite.js", "build"]],
+  ]);
+});
