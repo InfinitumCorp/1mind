@@ -257,3 +257,12 @@ test("an import inside a JS comment is not a missing file; real ones still are",
   assert.equal(failed.length, 1, JSON.stringify(failed));
   assert.match(failed[0].detail, /imports missing files: \.\/gone\.js$/);
 });
+
+test("a CSS @import of a missing file is reported, with or without url()", async () => {
+  const ws = await new Workspace(await tmp()).init();
+  await ws.write("theme.css", "body { color: red }");
+  await ws.write("a.css", `@import "theme.css"; @import 'gone.css'; @import url("also-gone.css"); @import "https://cdn.example/x.css";`);
+  const failed = (await verifyWorkspace(ws)).results.filter((r) => !r.ok);
+  assert.equal(failed.length, 1, JSON.stringify(failed));
+  assert.match(failed[0].detail, /missing files: (gone\.css, also-gone\.css|also-gone\.css, gone\.css)$/);
+});

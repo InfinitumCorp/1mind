@@ -115,13 +115,15 @@ function jsRefs(src) {
   return refs;
 }
 
-/** Local url(...) references in CSS. */
+/** Local url(...) and @import "..." references in CSS. */
 function cssRefs(src) {
   const refs = [];
   const re = /url\(\s*(["']?)([^"')]+)\1\s*\)/gi;
   const live = scanCss(src).code; // a url() that is commented out loads nothing
   let m;
   while ((m = re.exec(live))) refs.push(m[2].trim());
+  const bareImport = /@import\s+(["'])([^"']+)\1/gi; // @import "theme.css"; loads a file without url()
+  while ((m = bareImport.exec(live))) refs.push(m[2].trim());
   return refs;
 }
 
