@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { exec } from "../src/lib/jobs.js";
-import { detect, findComponents, classifyFiles, resolveBin, scriptSteps, plan, buildEnv, withoutSecrets, buildOrder, installStep, buildRepo, buildState, isSideEffect, buildSteps } from "../src/lib/builder.js";
+import { detect, findComponents, classifyFiles, resolveBin, scriptSteps, plan, buildEnv, withoutSecrets, buildOrder, installStep, buildRepo, buildState, isSideEffect, buildSteps, npmWorkspaceMembers, npmWorkspaceBuild } from "../src/lib/builder.js";
 import { repoDir } from "../src/lib/github.js";
 
 function tree(files) {
@@ -236,4 +236,27 @@ test("a build step that runs another package script is judged by what that scrip
     ["npm", ["run", "gen"]],
     ["node", ["node_modules/vite/bin/vite.js", "build"]],
   ]);
+});
+
+test("an npm workspace build leaves out members whose build deploys", () => {
+  const pkg = (scripts) => JSON.stringify({ scripts });
+  const root = tree({
+    "package.json": JSON.stringify({ workspaces: ["packages/*", "apps/**", "!packages/skip"] }),
+    "packages/lib/package.json": pkg({ build: "tsc" }),
+    "packages/site/package.json": pkg({ build: "vite build && npm run ship", ship: "wrangler deploy" }),
+    "packages/skip/package.json": pkg({ build: "tsc" }),
+    "packages/notes/README.md": "no package here",
+    "apps/web/admin/package.json": pkg({ build: "next build" }),
+    "apps/web/node_modules/x/package.json": "{}",
+  });
+  assert.deepEqual(npmWorkspaceMembers(root, ["packages/*", "apps/**", "!packages/skip"]).sort(), ["apps/web/admin", "packages/lib", "packages/site"]);
+  assert.deepEqual(npmWorkspaceMembers(root, { packages: ["./packages/lib/"] }), ["packages/lib"]);
+  const warnings = [];
+  assert.deepEqual(npmWorkspaceBuild(root, warnings), ["npm", ["run", "build", "--if-present", "--workspace=packages/lib", "--workspace=apps/web/admin"]]);
+  assert.match(warnings[0], /^packages\/site: build not run/);
+  // All clean: the usual whole-workspace build. Nothing clean: no step.
+  const clean = tree({ "package.json": JSON.stringify({ workspaces: ["a"] }), "a/package.json": pkg({ build: "tsc" }) });
+  assert.deepEqual(npmWorkspaceBuild(clean), ["npm", ["run", "build", "--workspaces", "--if-present"]]);
+  const none = tree({ "package.json": JSON.stringify({ workspaces: ["a"] }), "a/package.json": pkg({ build: "npm publish" }) });
+  assert.equal(npmWorkspaceBuild(none, []), null);
 });

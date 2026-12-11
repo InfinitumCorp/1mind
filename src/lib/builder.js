@@ -347,7 +347,8 @@ async function buildComponent(dir, t, { exec, log, env }) {
       } else if (t.workspace && t.pm === "pnpm") {
         result = await buildPnpmWorkspace(dir, { exec, log, env, warnings });
       } else if (t.workspace && t.pm === "npm") {
-        await run("npm", ["run", "build", "--workspaces", "--if-present"]);
+        const step = npmWorkspaceBuild(dir, warnings);
+        if (step) await run(...step);
       } else warnings.push("no build script; install only");
       if (t.scripts.typecheck) {
         if (scriptHasSideEffect("typecheck", t.scripts)) warnings.push(`typecheck skipped: "${t.pm} run typecheck" would run a deploy, migration or publish step`);
@@ -387,6 +388,46 @@ export function buildOrder(packages) {
   };
   packages.forEach(visit);
   return out;
+}
+
+/**
+ * The member folders (relative, forward slashes) an npm `workspaces` list names. Handles literal
+ * paths and `*` / `**` segments, which is what npm projects use in practice; `!` exclusions apply.
+ */
+export function npmWorkspaceMembers(root, patterns) {
+  const list = Array.isArray(patterns) ? patterns : Array.isArray(patterns?.packages) ? patterns.packages : [];
+  const expand = (base, segs) => {
+    if (!segs.length) return has(path.join(root, base), "package.json") ? [base] : [];
+    const [seg, ...more] = segs;
+    const dirs = () => safeList(path.join(root, base)).filter((e) => e.isDirectory() && e.name !== "node_modules" && !e.name.startsWith(".")).map((e) => (base ? `${base}/${e.name}` : e.name));
+    if (seg === "**") return [...expand(base, more), ...dirs().flatMap((d) => expand(d, segs))];
+    if (seg.includes("*")) {
+      const re = new RegExp(`^${seg.split("*").map((p) => p.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join("[^/]*")}$`);
+      return dirs().filter((d) => re.test(d.split("/").pop())).flatMap((d) => expand(d, more));
+    }
+    return expand(base ? `${base}/${seg}` : seg, more);
+  };
+  const norm = (p) => p.trim().replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, "").split("/").filter((x) => x && x !== ".");
+  const strings = list.filter((p) => typeof p === "string");
+  const excluded = new Set(strings.filter((p) => p.startsWith("!")).flatMap((p) => expand("", norm(p.slice(1)))));
+  return [...new Set(strings.filter((p) => !p.startsWith("!")).flatMap((p) => expand("", norm(p))))].filter((m) => m && !m.startsWith("..") && !excluded.has(m));
+}
+
+/**
+ * `npm run build` across an npm workspace, leaving out members whose build (or a script it runs)
+ * deploys, migrates or publishes. npm would otherwise run those as part of the workspace build.
+ * Returns the step to run, or null when no member is left to build.
+ */
+export function npmWorkspaceBuild(root, warnings = []) {
+  const all = ["npm", ["run", "build", "--workspaces", "--if-present"]];
+  const pkg = readJson(path.join(root, "package.json")) || {};
+  const members = npmWorkspaceMembers(root, pkg.workspaces).map((m) => ({ path: m, scripts: readJson(path.join(root, m, "package.json"))?.scripts || {} }));
+  const unsafe = members.filter((m) => m.scripts.build && scriptHasSideEffect("build", m.scripts));
+  if (!unsafe.length) return all;
+  for (const m of unsafe) warnings.push(`${m.path}: build not run: it has a deploy, migration or publish step that "npm run build" would execute`);
+  const clean = members.filter((m) => m.scripts.build && !unsafe.includes(m));
+  if (!clean.length) return null;
+  return ["npm", ["run", "build", "--if-present", ...clean.map((m) => `--workspace=${m.path}`)]];
 }
 
 /** pnpm workspace: build each package separately so one broken package doesn't hide the rest. */
