@@ -76,3 +76,21 @@ test("only the start of a response body is read", async () => {
   assert.equal((await head(new Response(endless))).length, 4000);
   assert.ok(pulls < 20, `read ${pulls} chunks`);
 });
+
+test("a certificate expiring soon stays one finding, with its triage, as the days count down", async () => {
+  const expiring = (days) => ({ ...leaking, certInfo: async () => ({ authorized: true, protocol: "TLSv1.3", validTo: new Date(Date.now() + days * 86400000 + 3600000).toUTCString() }) });
+  const soon = () => mine().filter((f) => /^TLS certificate expires in/.test(f.title));
+  await run(expiring(9));
+  assert.equal(soon().length, 1);
+  const first = soon()[0];
+  assert.equal(first.title, "TLS certificate expires in 9 days");
+  assert.equal(first.stable, undefined);
+  triage(first.id, "accepted");
+
+  await run(expiring(8));
+  assert.equal(soon().length, 1);
+  assert.equal(soon()[0].title, "TLS certificate expires in 8 days");
+  assert.equal(soon()[0].id, first.id);
+  assert.equal(soon()[0].status, "accepted");
+  assert.equal(soon()[0].firstSeen, first.firstSeen);
+});

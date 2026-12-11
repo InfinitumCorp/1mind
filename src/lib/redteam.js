@@ -69,8 +69,9 @@ function commitFindings(module, target, fresh, unchecked = () => false) {
   const now = new Date().toISOString();
   const seen = new Map();
   const claimed = new Set();
-  const entries = fresh.map((f) => {
-    const hash = crypto.createHash("sha1").update(`${module}|${target}|${f.title}|${f.location || ""}`).digest("hex").slice(0, 12);
+  const entries = fresh.map(({ stable, ...f }) => {
+    // `stable` names a finding whose title carries a changing number ("expires in 9 days").
+    const hash = crypto.createHash("sha1").update(`${module}|${target}|${stable || f.title}|${f.location || ""}`).digest("hex").slice(0, 12);
     // Two alerts can share a title and file (code scanning); each needs its own id to be triaged.
     const n = (seen.get(hash) || 0) + 1;
     seen.set(hash, n);
@@ -392,7 +393,7 @@ export async function scanSurface(domain, { log, signal }, net = SURFACE) {
     if (!cert.authorized) out.push({ severity: "high", title: "TLS certificate not trusted", detail: String(cert.error) });
     const days = Math.floor((new Date(cert.validTo) - Date.now()) / 86400000);
     if (days < 0) out.push({ severity: "critical", title: "TLS certificate expired", detail: cert.validTo });
-    else if (days < 14) out.push({ severity: "high", title: `TLS certificate expires in ${days} days`, detail: cert.validTo });
+    else if (days < 14) out.push({ severity: "high", title: `TLS certificate expires in ${days} days`, stable: "TLS certificate expires soon", detail: cert.validTo });
     if (/TLSv1(\.1)?$/.test(cert.protocol || "")) out.push({ severity: "medium", title: `Legacy TLS negotiated (${cert.protocol})` });
   }
 
