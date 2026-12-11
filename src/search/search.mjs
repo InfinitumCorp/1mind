@@ -128,7 +128,8 @@ export function isPublicUrl(raw) {
   if (u.protocol !== "https:" && u.protocol !== "http:") return false;
   if (u.username || u.password) return false;
   if (u.port && u.port !== "80" && u.port !== "443") return false;
-  const host = u.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  // "localhost." and "metadata.google.internal." resolve like the names without the final dot.
+  const host = u.hostname.replace(/^\[|\]$/g, "").replace(/\.+$/, "").toLowerCase();
   if (!host || PRIVATE_HOST.test(host) || privateIPv4(host)) return false;
   if (host.includes(":")) {
     // IPv6 literal: only public unicast (2000::/3), and never IPv4-mapped.
@@ -332,8 +333,21 @@ export function createCrawler({ fetch: fetchImpl, timeoutMs = 7_000, robots = tr
     if (robotsCache.has(origin)) return robotsCache.get(origin);
     let rules = { allow: [], disallow: [] };
     try {
-      const r = await timed(doFetch, `${origin}/robots.txt`, { headers: { "user-agent": userAgent }, redirect: "follow" }, 2_500, signal);
-      if (r.ok && /text\/plain/i.test(r.headers.get("content-type") || "text/plain")) rules = parseRobots((await r.text()).slice(0, 200_000));
+      // Redirects are followed by hand (RFC 9309: at least five hops) so each target is re-checked:
+      // "follow" would let a public site send this server to a loopback or metadata address.
+      let url = `${origin}/robots.txt`;
+      for (let hop = 0; hop <= 5 && isPublicUrl(url); hop++) {
+        const r = await timed(doFetch, url, { headers: { "user-agent": userAgent }, redirect: "manual" }, 2_500, signal);
+        const next = r.status >= 300 && r.status < 400 ? r.headers.get("location") : null;
+        if (next) {
+          await r.body?.cancel?.().catch(() => {});
+          url = new URL(next, url).toString();
+          continue;
+        }
+        if (r.ok && /text\/plain/i.test(r.headers.get("content-type") || "text/plain")) rules = parseRobots((await readCapped(r)).slice(0, 200_000));
+        else await r.body?.cancel?.().catch(() => {});
+        break;
+      }
     } catch {}
     if (robotsCache.size > 500) robotsCache.clear();
     robotsCache.set(origin, rules);
