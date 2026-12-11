@@ -2,7 +2,8 @@
 // so their thrown errors become HTTP responses: client mistakes must carry 4xx statuses, not 500.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { addDomain, triage, getScope, getFindings } from "../src/lib/redteam.js";
+import { addDomain, removeDomain, triage, getScope, getFindings } from "../src/lib/redteam.js";
+import { readAudit } from "../src/lib/store.js";
 
 test("addDomain rejects a bad domain with status 400", () => {
   for (const bad of ["", undefined, "not a domain", "-leading.example", "example..com", "a".repeat(64) + ".com"]) {
@@ -47,4 +48,16 @@ test("triage with an unknown id is a 404; bad status is a 400", async () => {
   } catch (e) {
     assert.equal(e.status, 400);
   }
+});
+
+test("removeDomain takes the spellings addDomain takes, and audits only a real removal", () => {
+  addDomain("remove-me.example.com", { attestation: true });
+  const removals = () => readAudit(10000).filter((e) => e.action === "scope.remove").length;
+  const before = removals();
+  removeDomain("not-in-scope.example.com");
+  assert.equal(removals(), before, "a domain that was never in scope is not logged as removed");
+  const scope = removeDomain("HTTPS://Remove-Me.Example.com/");
+  assert.equal(scope.domains.some((d) => d.domain === "remove-me.example.com"), false);
+  assert.equal(getScope().domains.some((d) => d.domain === "remove-me.example.com"), false);
+  assert.equal(removals(), before + 1);
 });

@@ -20,8 +20,11 @@ export function getScope() {
   return load("scope", { domains: [] });
 }
 
+/** The scope's spelling of a domain: lower case, without an http(s):// scheme or a path. */
+const scopeName = (domain) => String(domain || "").trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/.*$/, "");
+
 export function addDomain(domain, { operator, attestation }) {
-  const d = String(domain || "").trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/.*$/, "");
+  const d = scopeName(domain);
   if (!DOMAIN.test(d)) throw httpError(400, "not a valid domain name");
   if (attestation !== true) throw httpError(400, "ownership/authorization attestation is required to add a target");
   const scope = getScope();
@@ -33,11 +36,18 @@ export function addDomain(domain, { operator, attestation }) {
   return scope;
 }
 
+/**
+ * Removes a domain, written any way addDomain accepts it. Removing one that is not in scope
+ * changes nothing and is not audited, so the audit log never records a removal that did not happen.
+ */
 export function removeDomain(domain) {
+  const d = scopeName(domain);
   const scope = getScope();
-  scope.domains = scope.domains.filter((x) => x.domain !== domain);
+  const kept = scope.domains.filter((x) => x.domain !== d);
+  if (kept.length === scope.domains.length) return scope;
+  scope.domains = kept;
   save("scope", scope);
-  audit("scope.remove", { domain });
+  audit("scope.remove", { domain: d });
   return scope;
 }
 
