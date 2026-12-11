@@ -215,11 +215,13 @@ test("deploys, migrations and publishes are recognised however they are spelled"
     "yarn workspace api migrate", "prisma migrate deploy", "npx prisma db push --accept-data-loss", "pnpm exec prisma migrate deploy",
     "pnpm prisma migrate deploy", "drizzle-kit push", "DATABASE_URL=x drizzle-kit migrate", "cross-env CI=1 wrangler deploy",
     "wrangler pages deploy dist", "supabase db push", "vercel --prod", "firebase deploy --only hosting", "convex deploy", "eas submit -p ios",
+    "wrangler versions upload", "wrangler versions deploy", "wrangler triggers deploy", "wrangler secret bulk .dev.vars",
+    "firebase hosting:channel:deploy preview", "npx eas deploy --prod",
   ]) assert.equal(isSideEffect(s), true, s);
   for (const s of [
     "prisma generate", "npx prisma generate", "drizzle-kit generate", "wrangler deploy --dry-run --outdir dist", "wrangler types", "vercel build",
     "vite build", "next build", "npm run build", "pnpm --filter deploy-tool build", "pnpm -r run build", "yarn build", "tsc -p publish.json",
-    "node scripts/seed-icons.mjs", "supabase gen types typescript", "constructor x", "npm install",
+    "node scripts/seed-icons.mjs", "supabase gen types typescript", "constructor x", "npm install", "wrangler versions view x", "firebase emulators:exec x",
   ]) assert.equal(isSideEffect(s), false, s);
 });
 

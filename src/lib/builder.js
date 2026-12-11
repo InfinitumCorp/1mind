@@ -31,11 +31,11 @@ const SIDE_EFFECT_TOOLS = {
   payload: /^migrate\b/,
   supabase: /^(db (push|reset)|migration up|functions deploy|secrets set)\b/,
   vercel: /^(deploy|promote)\b/, // judged by vercelDeploys: a bare `vercel` deploys too
-  wrangler: /^(deploy|publish|pages (deploy|publish)|d1 (execute|migrations apply)|secret put)\b/,
+  wrangler: /^(deploy|publish|pages (deploy|publish)|versions (upload|deploy|secret put)|triggers deploy|d1 (execute|migrations apply)|secret (put|bulk))\b/,
   netlify: /^deploy\b/,
-  firebase: /^deploy\b/,
+  firebase: /^(deploy|hosting:channel:deploy|hosting:clone)\b/,
   convex: /^deploy\b/,
-  eas: /^(build|submit|update)\b/,
+  eas: /^(build|submit|update|deploy)\b/,
   gh: /^release\b/,
 };
 /** Package-manager flags whose value is the next word, so it is not mistaken for a script name. */
