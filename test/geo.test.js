@@ -43,6 +43,14 @@ test("synthetic geoip and geosite fixtures resolve country and category", () => 
   assert.deepEqual(ips.lookup("8.8.8.8"), { country: null, lists: ["CN"] });
   assert.deepEqual(ips.lookup("not-an-ip"), { country: null, lists: [] });
 
+  // Valid IPv6 spellings that used to parse to null (no country): a dotted IPv4 tail, the mapped
+  // form written out in full or in hex, and a zone index.
+  assert.deepEqual(ips.lookup("0:0:0:0:0:ffff:10.1.2.3"), { country: "CA", lists: ["US", "CA"] });
+  assert.deepEqual(ips.lookup("::ffff:a01:203"), { country: "CA", lists: ["US", "CA"] });
+  assert.deepEqual(ips.lookup("2001:db8::10.1.2.3"), { country: "JP", lists: ["JP", "CN"] });
+  assert.deepEqual(ips.lookup("2001:db8::1%eth0"), { country: "JP", lists: ["JP", "CN"] });
+  assert.deepEqual(ips.lookup("::ffff:10.1.2.300"), { country: null, lists: [] });
+
   assert.deepEqual(sites.lookup("a.ads.example").categories, ["ads"]);
   assert.deepEqual(sites.lookup("https://A.ADS.example/path").categories, ["ads"]);
   assert.deepEqual(sites.lookup("ads.example:443").categories, ["ads"]);

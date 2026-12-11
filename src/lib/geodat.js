@@ -122,6 +122,13 @@ function cidrContains(cidr, ip) {
 }
 
 function ipv6Bytes(s) {
+  // A dotted IPv4 tail ("::1.2.3.4", "64:ff9b::1.2.3.4") stands for the last two groups.
+  const tail = /^(.*:)(\d{1,3}(?:\.\d{1,3}){3})$/.exec(s);
+  if (tail) {
+    const v4 = tail[2].split(".").map(Number);
+    if (v4.some((n) => n > 255)) return null;
+    s = `${tail[1]}${((v4[0] << 8) | v4[1]).toString(16)}:${((v4[2] << 8) | v4[3]).toString(16)}`;
+  }
   const halves = s.split("::");
   if (halves.length > 2) return null;
   const parse = (part) => {
@@ -149,21 +156,26 @@ function ipv6Bytes(s) {
   return out;
 }
 
-/** Parse an IP string to 4 or 16 bytes. IPv4-mapped IPv6 (::ffff:a.b.c.d) is treated as IPv4. */
+/**
+ * Parse an IP string to 4 or 16 bytes. IPv4-mapped IPv6 (::ffff:a.b.c.d, ::ffff:102:304, written
+ * out in full or not) is treated as IPv4. A zone ("fe80::1%eth0") is ignored.
+ */
 export function parseIp(input) {
   if (typeof input !== "string") return null;
   let s = input.trim();
   if (s.startsWith("[") && s.includes("]")) s = s.slice(1, s.indexOf("]"));
-  const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i.exec(s);
-  if (mapped) s = mapped[1];
   const kind = net.isIP(s);
   if (kind === 4) {
     const parts = s.split(".").map((p) => Number(p));
     if (parts.some((n) => !Number.isInteger(n) || n > 255)) return null;
     return Uint8Array.from(parts);
   }
-  if (kind === 6) return ipv6Bytes(s.toLowerCase());
-  return null;
+  if (kind !== 6) return null;
+  const bytes = ipv6Bytes(s.toLowerCase().replace(/%.*$/, ""));
+  if (bytes && bytes.subarray(0, 10).every((b) => b === 0) && bytes[10] === 0xff && bytes[11] === 0xff) {
+    return bytes.slice(12);
+  }
+  return bytes;
 }
 
 export function normalizeDomain(input) {
