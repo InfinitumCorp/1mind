@@ -137,10 +137,10 @@ export function secretsIn(rel, text) {
     const line = lines[i];
     if (line.length > 4000) continue;
     for (const [severity, name, re] of SECRET_RULES) {
-      const m = line.match(re);
-      if (!m) continue;
       if (severity === "medium" && PLACEHOLDER.test(line)) continue;
-      out.push({ severity, title: `${name} in source`, location: `${rel}:${i + 1}`, detail: `match ${mask(m[0])}`, fp: fingerprint(m[0]) });
+      // Every distinct value on the line: two keys in one list are two secrets to rotate.
+      const values = new Set([...line.matchAll(new RegExp(re.source, re.flags + "g"))].map((m) => m[0]));
+      for (const v of values) out.push({ severity, title: `${name} in source`, location: `${rel}:${i + 1}`, detail: `match ${mask(v)}`, fp: fingerprint(v) });
     }
   }
   return out;

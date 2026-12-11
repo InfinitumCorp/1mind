@@ -53,3 +53,12 @@ test("triage follows a secret that moves, and does not carry over to a different
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("each distinct secret on one line is its own finding", () => {
+  const a = `AKIA${"A".repeat(16)}`;
+  const b = `AKIA${"B".repeat(16)}`;
+  const found = secretsIn("keys.txt", `KEYS=${a},${b},${a}`);
+  assert.equal(found.length, 2);
+  assert.notEqual(found[0].fp, found[1].fp);
+  assert.ok(found.every((f) => f.location === "keys.txt:1" && !f.detail.includes(a) && !f.detail.includes(b)));
+});
