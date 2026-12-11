@@ -153,3 +153,8 @@ test("Gemma thought blocks are stripped (plain, chat and streaming)", async () =
   const plain = new ThoughtStripper();
   assert.equal(plain.push("Hi ") + plain.push("there") + plain.flush(), "Hi there");
 });
+
+test("toOpenAI drops an assistant turn with neither text nor tool calls", () => {
+  const o = toOpenAI({ messages: [{ role: "user", content: "go" }, { role: "assistant", content: [] }, { role: "user", content: "again" }] });
+  assert.deepEqual(o.messages.map((m) => m.role), ["user", "user"]);
+});

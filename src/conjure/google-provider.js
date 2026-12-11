@@ -18,7 +18,8 @@ export function toOpenAI({ system, messages, tools, jsonSchema }) {
     if (m.role === "assistant") {
       const text = m.content.filter((b) => b.type === "text").map((b) => b.text).join("");
       const calls = m.content.filter((b) => b.type === "tool_use").map((b) => ({ id: b.id, type: "function", function: { name: b.name, arguments: JSON.stringify(b.input ?? {}) } }));
-      out.push({ role: "assistant", content: text || null, ...(calls.length ? { tool_calls: calls } : {}) });
+      // A turn with neither text nor calls is dropped: OpenAI-compatible endpoints reject it.
+      if (text || calls.length) out.push({ role: "assistant", content: text || null, ...(calls.length ? { tool_calls: calls } : {}) });
     } else {
       for (const b of m.content) {
         if (b.type === "tool_result") out.push({ role: "tool", tool_call_id: b.tool_use_id, content: typeof b.content === "string" ? b.content : JSON.stringify(b.content) });

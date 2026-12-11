@@ -253,8 +253,9 @@ async function forge({ provider, workspace, expected, firstMessage, maxTurns, ma
     }
     const toolUses = msg.content.filter((b) => b.type === "tool_use");
     if (toolUses.length === 0) {
-      // Model stopped without calling finish; verify what exists.
-      messages.push({ role: "assistant", content: msg.content });
+      // Model stopped without calling finish; verify what exists. An empty reply is not sent back:
+      // the Claude API rejects an assistant turn with no content, which would end the run.
+      if (msg.content.length) messages.push({ role: "assistant", content: msg.content });
       report = await verifyWorkspace(workspace, expected);
       emit({ type: "verify", report });
       if (report.ok || repairs >= maxRepairs) break;

@@ -188,3 +188,24 @@ test("a plan with a leading slash and a folder entry still verifies when the fil
   assert.equal(out.verification.ok, true, JSON.stringify(out.verification.results.filter((r) => !r.ok)));
   assert.equal(out.verification.repairs, 0);
 });
+
+test("an empty model reply is not sent back as an empty assistant turn", async () => {
+  const sent = [];
+  const turns = [
+    { content: [], stop_reason: "end_turn" }, // nothing written yet: repair
+    { content: [{ type: "tool_use", id: "t1", name: "write_file", input: { path: "a.txt", contents: "x" } }], stop_reason: "tool_use" },
+    { content: [{ type: "tool_use", id: "t2", name: "finish", input: { summary: "ok" } }], stop_reason: "tool_use" },
+  ];
+  const provider = {
+    name: "scripted",
+    model: "scripted",
+    turn: async ({ jsonSchema, messages }) => {
+      if (jsonSchema) return { content: [{ type: "text", text: JSON.stringify(PLAN) }], stop_reason: "end_turn" };
+      sent.push(...messages.filter((m) => m.role === "assistant"));
+      return turns.shift();
+    },
+  };
+  const r = await conjure({ intent: "x", provider, outDir: await tmp() });
+  assert.equal(r.verification.ok, true);
+  assert.ok(sent.every((m) => typeof m.content === "string" || m.content.length > 0));
+});
