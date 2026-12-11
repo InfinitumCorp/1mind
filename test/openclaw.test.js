@@ -1,7 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
-import { isPrivateHost, settings, gatewayConfig, health, agents, chat, childEnv, OPENCLAW_VERSION } from "../src/lib/openclaw.js";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { isPrivateHost, settings, gatewayConfig, health, agents, chat, childEnv, gatewayToken, OPENCLAW_VERSION } from "../src/lib/openclaw.js";
 
 test("only loopback and private gateway addresses are accepted", () => {
   for (const h of ["127.0.0.1", "localhost", "[::1]", "10.1.2.3", "172.16.0.1", "172.31.9.9", "192.168.1.93", "100.101.102.103", "box.tail1234.ts.net"]) assert.equal(isPrivateHost(h), true, h);
@@ -92,4 +95,19 @@ test("an unreachable gateway reports down instead of throwing", async () => {
 test("the gateway gets the model keys but never 1MIND's cookie-signing secret", () => {
   const env = childEnv({ ANTHROPIC_API_KEY: "k", OneMind_Token: "s", ONEMIND_TOKEN: "s", PATH: "p" }, { OPENCLAW_GATEWAY_PORT: "1" });
   assert.deepEqual(env, { ANTHROPIC_API_KEY: "k", PATH: "p", OPENCLAW_GATEWAY_PORT: "1" });
+});
+
+test("an empty gateway token file is replaced, never used as the token", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "1mind-oc-token-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, "state", "gateway-token");
+  const made = gatewayToken({}, file);
+  assert.ok(made.length >= 32);
+  for (const blank of ["", "\n"]) {
+    fs.writeFileSync(file, blank);
+    const next = gatewayToken({}, file);
+    assert.ok(next.length >= 32);
+    assert.equal(gatewayToken({}, file), next, "the replacement is saved");
+  }
+  assert.equal(gatewayToken({ OPENCLAW_GATEWAY_TOKEN: "from-env" }, file), "from-env");
 });
