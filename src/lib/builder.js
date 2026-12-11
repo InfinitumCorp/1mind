@@ -66,7 +66,25 @@ export function scriptHasSideEffect(name, scripts, seen = new Set()) {
 export function isSideEffect(segment, scripts = null, seen = new Set()) {
   let words = segment.trim().split(/\s+/);
   // Leading VAR=value assignments and env wrappers don't change which command runs.
-  while (words.length && (/^[A-Za-z_]\w*=/.test(words[0]) || words[0] === "cross-env")) words = words.slice(1);
+  for (;;) {
+    if (/^[A-Za-z_]\w*=/.test(words[0]) || words[0] === "cross-env") words = words.slice(1);
+    // `env -u NAME cmd` / `env -i cmd`: skip env's own flags (-u and -C take a value).
+    else if (words[0] === "env") {
+      let i = 1;
+      while (words[i]?.startsWith("-")) i += ["-u", "-C", "--unset", "--chdir"].includes(words[i]) ? 2 : 1;
+      words = words.slice(i);
+    }
+    // dotenv-cli: `dotenv -e .env -- cmd`, or `dotenv -e .env cmd` (-e, -c, -v take a value).
+    else if (words[0] === "dotenv" || words[0] === "dotenv-cli") {
+      const dash = words.indexOf("--");
+      if (dash > 0) words = words.slice(dash + 1);
+      else {
+        let i = 1;
+        while (words[i]?.startsWith("-")) i += ["-e", "-c", "-v"].includes(words[i]) ? 2 : 1;
+        words = words.slice(i);
+      }
+    } else break;
+  }
   const [cmd, ...rest] = words;
   const positional = [];
   for (let i = 0; i < rest.length; i++) {
