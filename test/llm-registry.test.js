@@ -36,6 +36,20 @@ test("literal keys are rejected and never echoed", () => {
   assert.ok(validateEntry(MISTRAL).entry);
 });
 
+test("an empty smart or fast list falls back to the other tier instead of leaving no model", async () => {
+  for (const smart of [[], [""], [null]]) {
+    const e = validateEntry({ ...MISTRAL, smart, fast: ["mistral-small-latest"] }).entry;
+    assert.deepEqual(e.smart, ["mistral-small-latest"]);
+  }
+  assert.deepEqual(validateEntry({ ...MISTRAL, smart: ["big"], fast: [] }).entry.fast, ["big"]);
+  assert.match(validateEntry({ ...MISTRAL, smart: [], fast: [""] }).error, /smart\/fast need/);
+  const used = [];
+  const fetch = async (_u, init) => (used.push(JSON.parse(init.body).model), oa("ok"));
+  const r = createCustomRouter(validateEntry({ ...MISTRAL, smart: [], fast: ["m-fast"] }).entry, { env: { MISTRAL_API_KEY: "k" }, fetch });
+  assert.equal(await r.chat([{ role: "user", content: "hi" }], { tier: "smart" }), "ok");
+  assert.deepEqual(used, ["m-fast"]);
+});
+
 test("priority orders custom providers around the built-ins", () => {
   const env = { A_KEY: "a", B_KEY: "b", AI_PROVIDERS_JSON: JSON.stringify([{ ...MISTRAL, name: "late", apiKeyEnv: "A_KEY", priority: 200 }, { ...MISTRAL, name: "early", apiKeyEnv: "B_KEY", priority: 5 }, { ...MISTRAL, name: "nokey", apiKeyEnv: "MISSING" }]) };
   assert.deepEqual(customRouters({ env, warn() {} }).map((c) => c.name), ["early", "late"]);

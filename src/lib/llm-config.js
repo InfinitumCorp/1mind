@@ -32,7 +32,13 @@ export function validateEntry(raw) {
       return { error: `${tag}: baseUrl is not a valid http(s) URL` };
     }
   }
-  const tier = (v) => (v === "auto" ? "auto" : Array.isArray(v) ? v.filter((x) => typeof x === "string" && x) : null);
+  // An empty list (or one with no usable names) counts as missing, so the other tier fills it in:
+  // { smart: [], fast: ["m"] } must not leave every smart call with no model to try.
+  const tier = (v) => {
+    if (v === "auto") return "auto";
+    const list = Array.isArray(v) ? v.filter((x) => typeof x === "string" && x) : [];
+    return list.length ? list : null;
+  };
   const smart = tier(raw.smart);
   const fast = tier(raw.fast);
   if (raw.kind !== "gemini" && !(smart?.length || fast?.length || smart === "auto" || fast === "auto")) return { error: `${tag}: smart/fast need a model list or "auto"` };
