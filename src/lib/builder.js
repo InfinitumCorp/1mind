@@ -253,10 +253,43 @@ export function installHookSideEffect(scripts) {
   return ["install", "prepublish", "prepare"].find((hook) => scriptHasSideEffect(hook, scripts)) ?? null;
 }
 
-export function installStep(t) {
-  // An install runs the package's own install/prepare hooks; if one deploys, run no scripts at all
-  // (npm, pnpm and yarn cannot skip only the root package's hooks).
-  const ignore = installHookSideEffect(t.scripts) ? ["--ignore-scripts"] : [];
+/** The `packages:` patterns of a pnpm-workspace.yaml (the simple block-list form pnpm projects use). */
+export function pnpmWorkspacePatterns(yaml) {
+  const out = [];
+  let inPackages = false;
+  for (const line of String(yaml || "").split(/\r?\n/)) {
+    if (/^packages\s*:/.test(line)) inPackages = true;
+    else if (/^\S/.test(line) && !/^#/.test(line)) inPackages = false;
+    else if (inPackages) {
+      const m = line.match(/^\s*-\s*(?:"([^"]*)"|'([^']*)'|([^\s#]+))/);
+      if (m) out.push(m[1] ?? m[2] ?? m[3]);
+    }
+  }
+  return out;
+}
+
+/**
+ * Install hooks that deploy, migrate or publish, as "prepare" (the root package) or
+ * "apps/web: postinstall" (a workspace member: npm, pnpm and yarn run members' hooks on install too).
+ */
+export function installHooksWithSideEffects(dir, t) {
+  const found = [];
+  const own = installHookSideEffect(t.scripts);
+  if (own) found.push(own);
+  if (!t.workspace) return found;
+  const pkg = readJson(path.join(dir, "package.json")) || {};
+  const patterns = has(dir, "pnpm-workspace.yaml") ? pnpmWorkspacePatterns(fs.readFileSync(path.join(dir, "pnpm-workspace.yaml"), "utf8")) : pkg.workspaces;
+  for (const m of npmWorkspaceMembers(dir, patterns)) {
+    const hook = installHookSideEffect(readJson(path.join(dir, m, "package.json"))?.scripts);
+    if (hook) found.push(`${m}: ${hook}`);
+  }
+  return found;
+}
+
+export function installStep(t, { ignoreScripts } = {}) {
+  // An install runs the packages' own install/prepare hooks; if one deploys, run no scripts at all
+  // (npm, pnpm and yarn cannot skip only some packages' hooks).
+  const ignore = (ignoreScripts ?? installHookSideEffect(t.scripts)) ? ["--ignore-scripts"] : [];
   // --frozen-lockfile fails outright when there is no lockfile to hold to.
   if (t.pm === "pnpm") return ["pnpm", ["install", t.lock ? "--frozen-lockfile" : "--no-frozen-lockfile", ...ignore]];
   if (t.pm === "yarn") return ["yarn", ["install", "--frozen-lockfile", ...ignore]];
@@ -348,9 +381,9 @@ async function buildComponent(dir, t, { exec, log, env }) {
       await run("go", ["build", "./..."]);
       return { status: "ok", warnings };
     case "node": {
-      const hook = installHookSideEffect(t.scripts);
-      if (hook) warnings.push(`install ran with --ignore-scripts: the package's ${hook} hook has a deploy, migration or publish step`);
-      await run(...installStep(t));
+      const hooks = installHooksWithSideEffects(dir, t);
+      if (hooks.length) warnings.push(`install ran with --ignore-scripts: these install hooks have a deploy, migration or publish step: ${hooks.join(", ")}`);
+      await run(...installStep(t, { ignoreScripts: hooks.length > 0 }));
       let result = { status: "ok", warnings };
       if (t.scripts.build) {
         const s = buildSteps(t.scripts, { pm: t.pm, dir });

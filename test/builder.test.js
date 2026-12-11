@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { exec } from "../src/lib/jobs.js";
-import { detect, findComponents, classifyFiles, resolveBin, scriptSteps, plan, buildEnv, withoutSecrets, buildOrder, installStep, buildRepo, buildState, isSideEffect, buildSteps, npmWorkspaceMembers, npmWorkspaceBuild, installHookSideEffect } from "../src/lib/builder.js";
+import { detect, findComponents, classifyFiles, resolveBin, scriptSteps, plan, buildEnv, withoutSecrets, buildOrder, installStep, buildRepo, buildState, isSideEffect, buildSteps, npmWorkspaceMembers, npmWorkspaceBuild, installHookSideEffect, installHooksWithSideEffects, pnpmWorkspacePatterns } from "../src/lib/builder.js";
 import { repoDir } from "../src/lib/github.js";
 
 function tree(files) {
@@ -169,6 +169,27 @@ test("an install whose own hooks deploy runs with --ignore-scripts", () => {
   assert.deepEqual(installStep({ pm: "pnpm", lock: true, scripts: deploys }), ["pnpm", ["install", "--frozen-lockfile", "--ignore-scripts"]]);
   assert.deepEqual(installStep({ pm: "yarn", lock: true, scripts: deploys }), ["yarn", ["install", "--frozen-lockfile", "--ignore-scripts"]]);
   assert.deepEqual(installStep({ pm: "npm", lock: true, scripts: { prepare: "husky" } }), ["npm", ["ci", "--no-audit", "--no-fund"]]);
+});
+
+test("a workspace member's install hook that deploys also turns install scripts off", () => {
+  assert.deepEqual(pnpmWorkspacePatterns("# ws\npackages:\n  - 'apps/*'\n  - \"packages/**\" # libs\n  - tools\ncatalog:\n  - react\n"), ["apps/*", "packages/**", "tools"]);
+  const pnpm = tree({
+    "package.json": JSON.stringify({ name: "root", scripts: { prepare: "husky" } }),
+    "pnpm-workspace.yaml": "packages:\n  - 'apps/*'\n",
+    "apps/web/package.json": JSON.stringify({ scripts: { postinstall: "npm run ship", ship: "wrangler deploy" } }),
+    "apps/docs/package.json": JSON.stringify({ scripts: { prepare: "husky" } }),
+  });
+  const t = detect(pnpm);
+  assert.deepEqual(installHooksWithSideEffects(pnpm, t), ["apps/web: install"]);
+  assert.deepEqual(installStep(t, { ignoreScripts: true }), ["pnpm", ["install", "--no-frozen-lockfile", "--ignore-scripts"]]);
+  const npm = tree({
+    "package.json": JSON.stringify({ name: "root", workspaces: ["packages/*"] }),
+    "package-lock.json": "{}",
+    "packages/api/package.json": JSON.stringify({ scripts: { prepare: "prisma migrate deploy" } }),
+  });
+  assert.deepEqual(installHooksWithSideEffects(npm, detect(npm)), ["packages/api: prepare"]);
+  const clean = tree({ "package.json": JSON.stringify({ name: "root", workspaces: ["packages/*"] }), "packages/a/package.json": JSON.stringify({ scripts: { prepare: "tsc" } }) });
+  assert.deepEqual(installHooksWithSideEffects(clean, detect(clean)), []);
 });
 
 test("cancelling a build does not record the product as failed", async () => {
