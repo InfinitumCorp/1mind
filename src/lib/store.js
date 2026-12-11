@@ -3,6 +3,7 @@
 // leaves a file of NUL bytes (seen after an unexpected reboot on 2026-11-08).
 import fs from "node:fs";
 import path from "node:path";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { DATA } from "../config.js";
 
 export function load(name, fallback) {
@@ -47,9 +48,17 @@ export function setAuditAnnotator(fn) {
   annotate = typeof fn === "function" ? fn : () => null;
 }
 
+// Who is acting. Follows the async chain, so a job's end is attributed to whoever started it.
+const actor = new AsyncLocalStorage();
+
+/** Runs `fn` with every audit record it causes, now or later, marked as this person's (`by`). */
+export const actingAs = (cid, fn) => actor.run(cid, fn);
+
 /** Every state-changing action in 1MIND lands here. */
 export function audit(action, detail = {}) {
   const entry = { ts: new Date().toISOString(), action, ...detail };
+  const by = actor.getStore();
+  if (by) entry.by = by;
   try {
     const geo = annotate(detail);
     if (geo && typeof geo === "object") entry.geo = geo;
@@ -66,20 +75,36 @@ export function audit(action, detail = {}) {
   return entry;
 }
 
+/**
+ * The newest `limit` audit entries, newest first. Reads from the end of the file: the log only
+ * grows, and the console asks for it every few seconds.
+ */
 export function readAudit(limit = 200) {
-  let text;
+  let fd;
   try {
-    text = fs.readFileSync(AUDIT, "utf8");
+    fd = fs.openSync(AUDIT, "r");
   } catch {
     return [];
   }
-  const out = [];
-  for (const line of text.split("\n")) {
-    const l = line.replace(/\0/g, "").trim();
-    if (!l) continue;
-    try {
-      out.push(JSON.parse(l));
-    } catch {} // a line torn by a crash; skip it, keep the rest
+  try {
+    const size = fs.fstatSync(fd).size;
+    for (let want = Math.max(1, limit) * 400; ; want *= 4) {
+      const start = Math.max(0, size - want);
+      const buf = Buffer.alloc(size - start);
+      const n = fs.readSync(fd, buf, 0, buf.length, start);
+      const lines = buf.toString("utf8", 0, n).split("\n");
+      if (start > 0) lines.shift(); // probably cut mid-entry
+      const out = [];
+      for (let i = lines.length - 1; i >= 0 && out.length < limit; i--) {
+        const l = lines[i].replace(/\0/g, "").trim();
+        if (!l) continue;
+        try {
+          out.push(JSON.parse(l));
+        } catch {} // a line torn by a crash; skip it, keep the rest
+      }
+      if (out.length >= limit || start === 0) return out;
+    }
+  } finally {
+    fs.closeSync(fd);
   }
-  return out.slice(-limit).reverse();
 }

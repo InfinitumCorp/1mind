@@ -26,6 +26,8 @@ export class Workspace {
     }
     // Reject Windows separators on every host so a model path cannot hide as a literal filename.
     if (relPath.includes("\\")) throw new WorkspaceError(`path escapes the workspace: ${relPath}`);
+    // On NTFS "name:stream" writes into the file "name", sidestepping checks on the name.
+    if (relPath.includes(":")) throw new WorkspaceError(`path must not contain ":": ${relPath}`);
     const target = path.resolve(this.root, relPath);
     const rel = path.relative(this.root, target);
     if (rel === "" || rel === ".." || rel.startsWith(".." + path.sep) || path.isAbsolute(rel)) {
@@ -55,6 +57,34 @@ export class Workspace {
 
   async read(relPath) {
     return fs.readFile(this.resolve(relPath), "utf8");
+  }
+
+  /** Every file's bytes except those in `skip`, for restore(). */
+  async snapshot(skip = new Set()) {
+    const files = new Map();
+    for (const f of await this.list()) if (!skip.has(f)) files.set(f, await fs.readFile(path.join(this.root, f)));
+    return files;
+  }
+
+  /** Puts the workspace back to a snapshot(): rewrites what changed, deletes what was added. */
+  async restore(files, skip = new Set()) {
+    // Delete first: a new folder may sit where a file has to come back.
+    for (const f of await this.list()) {
+      if (skip.has(f) || files.has(f)) continue;
+      await fs.rm(path.join(this.root, f), { force: true });
+      for (let d = path.dirname(path.join(this.root, f)); d !== this.root; d = path.dirname(d)) {
+        try {
+          await fs.rmdir(d); // only succeeds when empty
+        } catch {
+          break;
+        }
+      }
+    }
+    for (const [f, data] of files) {
+      const full = path.join(this.root, f);
+      await fs.mkdir(path.dirname(full), { recursive: true });
+      await fs.writeFile(full, data);
+    }
   }
 
   async list() {

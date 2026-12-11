@@ -1,6 +1,6 @@
 // Every long-running operation (pull, build, scan, conjure) is a job with a live log.
 import crypto from "node:crypto";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { audit } from "./store.js";
 
 const jobs = new Map();
@@ -38,7 +38,11 @@ export function startJob({ kind, title, target }, fn) {
     controller: new AbortController(),
   };
   jobs.set(job.id, job);
-  if (jobs.size > MAX_JOBS) jobs.delete(jobs.keys().next().value);
+  if (jobs.size > MAX_JOBS) {
+    // Drop the oldest finished job; a running one must stay visible and cancellable.
+    const old = [...jobs.values()].find((j) => j.status !== "running");
+    if (old) jobs.delete(old.id);
+  }
   audit("job.start", { job: job.id, kind, title, target });
 
   const log = (line, level = "info") => {
@@ -53,7 +57,8 @@ export function startJob({ kind, title, target }, fn) {
   Promise.resolve()
     .then(() => fn(ctx))
     .then((result) => {
-      job.status = "ok";
+      // Loops that carry on past a failed item can still resolve after a cancel.
+      job.status = job.controller.signal.aborted ? "cancelled" : "ok";
       job.result = result ?? null;
     })
     .catch((err) => {
@@ -71,6 +76,29 @@ export function startJob({ kind, title, target }, fn) {
 const SAFE_ARG = /^[\w@:./=,+\-#~^]+$/;
 const SHIMS = new Set(["npm", "npx", "pnpm", "yarn", "corepack"]);
 
+/** Running children, so none outlives 1MIND. */
+const children = new Set();
+
+/**
+ * Kills a child and everything it started. child.kill() alone reaches only the direct child:
+ * on Windows that is the cmd.exe running a package-manager shim, and npm keeps going.
+ */
+function killTree(child) {
+  if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
+  if (process.platform === "win32") {
+    spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
+  } else {
+    try {
+      process.kill(-child.pid, "SIGKILL"); // the process group (see `detached` below)
+    } catch {
+      child.kill("SIGKILL");
+    }
+  }
+}
+process.on("exit", () => children.forEach(killTree));
+
+const aborted = () => Object.assign(new Error("The operation was aborted"), { name: "AbortError", code: "ABORT_ERR" });
+
 /**
  * Spawn a process, streaming output to the log. On Windows .cmd shims need a shell, so every
  * argument is checked against a conservative pattern before it is passed through.
@@ -81,24 +109,38 @@ export function exec(cmd, args = [], { cwd, log = () => {}, signal, env, capture
   for (const a of [cmd, ...args]) {
     if (win && !SAFE_ARG.test(a)) return Promise.reject(new Error(`refusing unsafe argument: ${a}`));
   }
+  if (signal?.aborted) return Promise.reject(aborted());
   if (!quiet) log(`$ ${[cmd, ...args].join(" ")}`, "cmd");
   return new Promise((resolve, reject) => {
-    const child = spawn(cmd, args, { cwd, env: { ...process.env, ...env, GIT_TERMINAL_PROMPT: "0" }, shell: win, windowsHide: true, signal });
+    const child = spawn(cmd, args, { cwd, env: { ...process.env, ...env, GIT_TERMINAL_PROMPT: "0" }, shell: win, windowsHide: true, detached: process.platform !== "win32" });
+    children.add(child);
+    const onAbort = () => killTree(child);
+    signal?.addEventListener("abort", onAbort, { once: true });
+    const settled = () => {
+      children.delete(child);
+      signal?.removeEventListener("abort", onAbort);
+    };
     let out = "";
     let err = "";
-    child.stdout.on("data", (d) => {
-      const s = d.toString();
+    // Decode as a stream: a multibyte character can be split across two chunks.
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (s) => {
       if (capture) out += s;
       else log(s);
     });
-    child.stderr.on("data", (d) => {
-      const s = d.toString();
+    child.stderr.on("data", (s) => {
       err += s;
       if (!capture || !quiet) log(s, "stderr");
     });
-    child.on("error", reject);
+    child.on("error", (e) => {
+      settled();
+      reject(e);
+    });
     child.on("close", (code) => {
-      if (code === 0 || allowFail) resolve({ code, stdout: out, stderr: err });
+      settled();
+      if (signal?.aborted) reject(aborted());
+      else if (code === 0 || allowFail) resolve({ code, stdout: out, stderr: err });
       else reject(new Error(`${cmd} exited with code ${code}${err ? ": " + err.trim().split("\n").slice(-3).join(" | ") : ""}`));
     });
   });

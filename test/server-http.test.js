@@ -31,6 +31,8 @@ function sessionCookie(token) {
   return `onemind=${body}.${mac}`;
 }
 
+const BOOT_TIMEOUT_MS = 60000;
+
 async function bootServer(env = {}) {
   const port = await freePort();
   const previewPort = await freePort();
@@ -49,7 +51,12 @@ async function bootServer(env = {}) {
   let err = "";
   child.stderr.on("data", (d) => (err += d));
   await new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`server did not start\n${err}`)), 8000);
+    // Generous, because a loaded machine can take many seconds to boot node. The child is
+    // killed on timeout: a leftover server keeps its pipes open and hangs the whole test run.
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      reject(new Error(`server did not start\n${err}`));
+    }, BOOT_TIMEOUT_MS);
     child.stdout.on("data", (d) => {
       if (String(d).includes("1MIND online")) {
         clearTimeout(timer);
@@ -66,7 +73,7 @@ async function bootServer(env = {}) {
       child.on("exit", resolve);
       child.kill("SIGTERM");
     });
-  return { port, dataDir, stop };
+  return { port, previewPort: Number(e.PREVIEW_PORT), dataDir, stop };
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -75,12 +82,14 @@ test("a taken preview port degrades the console instead of crashing it", async (
   const squatter = net.createServer();
   await new Promise((r) => squatter.listen(0, "127.0.0.1", r));
   const previewPort = squatter.address().port;
-  const { port, stop } = await bootServer({ PREVIEW_PORT: String(previewPort) });
+  let stop;
   try {
-    const me = await fetch(`http://127.0.0.1:${port}/api/me`, { headers: { cookie: sessionCookie("test-token") } });
+    const booted = await bootServer({ PREVIEW_PORT: String(previewPort) });
+    stop = booted.stop;
+    const me = await fetch(`http://127.0.0.1:${booted.port}/api/me`, { headers: { cookie: sessionCookie("test-token") } });
     assert.equal(me.status, 200);
   } finally {
-    await stop();
+    await stop?.();
     squatter.close();
   }
 });
@@ -98,7 +107,9 @@ test("a taken main port exits with a clear message, not a raw stack", async () =
   let out = "";
   child.stdout.on("data", (d) => (out += d));
   child.stderr.on("data", (d) => (out += d));
+  const timer = setTimeout(() => child.kill("SIGKILL"), BOOT_TIMEOUT_MS);
   const code = await new Promise((resolve) => child.on("exit", (c) => resolve(c)));
+  clearTimeout(timer);
   squatter.close();
   assert.equal(code, 1);
   assert.match(out, /cannot listen/);
@@ -107,7 +118,7 @@ test("a taken main port exits with a clear message, not a raw stack", async () =
 });
 
 test("the running server gates, parses, and reports errors per contract", async () => {
-  const { port, stop } = await bootServer();
+  const { port, stop, dataDir } = await bootServer();
   const api = (p, init) => fetch(`http://127.0.0.1:${port}${p}`, init);
   const headers = { cookie: sessionCookie("test-token") };
   try {
@@ -135,6 +146,8 @@ test("the running server gates, parses, and reports errors per contract", async 
     const missingFinding = await api("/api/redteam/findings/nope", { method: "POST", headers: { ...headers, "content-type": "application/json", "x-1mind": "1" }, body: JSON.stringify({ status: "resolved" }) });
     assert.equal(missingFinding.status, 404);
     assert.equal((await api("/api/nosuch", { headers })).status, 404);
+    // An op the fleet does not implement is refused rather than reported as a success.
+    assert.equal((await api("/api/fleet/deploy-check", { method: "POST", headers: { ...headers, "x-1mind": "1" } })).status, 400);
 
     // Scope CRUD over HTTP stores and removes a domain.
     const added = await api("/api/redteam/scope", { method: "POST", headers: { ...headers, "content-type": "application/json", "x-1mind": "1" }, body: JSON.stringify({ domain: "https://surface.example.com/path", operator: "ada", attestation: true }) });
@@ -144,13 +157,31 @@ test("the running server gates, parses, and reports errors per contract", async 
     const removed = await api(`/api/redteam/scope/${encodeURIComponent("surface.example.com")}`, { method: "DELETE", headers: { ...headers, "x-1mind": "1" } });
     assert.equal(removed.status, 200);
 
+    // A scan that could not look at anything fails; "ok, 0 findings" would read as clean.
+    const scan = await api("/api/redteam/scan", { method: "POST", headers: { ...headers, "content-type": "application/json", "x-1mind": "1" }, body: JSON.stringify({ module: "secrets", target: "never-pulled-repo" }) });
+    assert.equal(scan.status, 202);
+    const scanId = (await scan.json()).id;
+    let scanned = null;
+    for (let i = 0; i < 200 && !scanned; i++) {
+      await sleep(50);
+      const j = await (await api(`/api/jobs/${scanId}`, { headers })).json();
+      if (j.status !== "running") scanned = j;
+    }
+    assert.equal(scanned?.status, "failed");
+    assert.match(scanned.result.error, /not pulled/);
+
+    // The same goes for a fleet surface scan with no domain in scope.
+    const nothing = await api("/api/redteam/scan", { method: "POST", headers: { ...headers, "content-type": "application/json", "x-1mind": "1" }, body: JSON.stringify({ module: "surface", target: "*" }) });
+    assert.equal(nothing.status, 400);
+    assert.match((await nothing.json()).error, /nothing to scan/);
+
     // A full Conjure run against the offline mock provider, then the zip download.
     const started = await api("/api/conjure", { method: "POST", headers: { ...headers, "content-type": "application/json", "x-1mind": "1" }, body: JSON.stringify({ intent: "counter demo", mock: true }) });
     assert.equal(started.status, 202);
     const job = await started.json();
     assert.equal(job.status, "running");
     let done = null;
-    for (let i = 0; i < 100 && !done; i++) {
+    for (let i = 0; i < 400 && !done; i++) {
       await sleep(150);
       const j = await (await api(`/api/jobs/${job.id}`, { headers })).json();
       if (j.status !== "running") done = j;
@@ -177,16 +208,81 @@ test("the running server gates, parses, and reports errors per contract", async 
     assert.equal(refine.status, 202);
     const rJob = await refine.json();
     let rDone = null;
-    for (let i = 0; i < 100 && !rDone; i++) {
+    for (let i = 0; i < 400 && !rDone; i++) {
       await sleep(150);
       const j = await (await api(`/api/jobs/${rJob.id}`, { headers })).json();
       if (j.status !== "running") rDone = j;
     }
     assert.ok(rDone?.status === "ok", `refine job: ${JSON.stringify(rDone?.result)}`);
 
+    // The audit file says who did each thing, a job's end included. The console's view is unchanged.
+    const records = fs.readFileSync(path.join(dataDir, "audit.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    for (const action of ["scope.add", "scope.remove", "job.start", "job.end", "conjure.download"]) {
+      const mine = records.filter((r) => r.action === action);
+      assert.ok(mine.length && mine.every((r) => r.by === "cid_ada"), action);
+    }
+    assert.equal(records.find((r) => r.action === "server.start").by, undefined);
+    for (const shown of [await (await api("/api/audit", { headers })).json(), (await (await api("/api/overview", { headers })).json()).audit]) {
+      assert.ok(shown.length && shown.every((r) => !("by" in r)));
+    }
+
     // Clean up the conjured workspace this test created (it lives in the repo tree).
     fs.rmSync(path.join(ROOT, "workspace", "conjured", dir), { recursive: true, force: true });
   } finally {
     await stop();
+  }
+});
+
+/** Sends a request line verbatim (fetch would normalise it) and resolves the status line. */
+function rawRequest(port, target) {
+  return new Promise((resolve, reject) => {
+    const sock = net.connect(port, "127.0.0.1", () => sock.write(`GET ${target} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n`));
+    let data = "";
+    sock.on("data", (d) => (data += d));
+    sock.on("end", () => resolve(data.split("\r\n")[0]));
+    sock.on("error", reject);
+  });
+}
+
+test("an unparseable request target is a 400, not a crash", async () => {
+  const { port, stop } = await bootServer();
+  try {
+    for (const target of ["//", "//[", "http://[", "//:99999999"]) {
+      assert.match(await rawRequest(port, target), /^HTTP\/1\.1 400/, target);
+    }
+    // Still serving afterwards.
+    assert.equal((await fetch(`http://127.0.0.1:${port}/login`)).status, 200);
+  } finally {
+    await stop();
+  }
+});
+
+test("the preview origin serves deliverables with runnable types and hides the transcript", async () => {
+  const dir = `preview-test-${process.pid}`;
+  const root = path.join(ROOT, "workspace", "conjured", dir);
+  fs.mkdirSync(path.join(root, "sub"), { recursive: true });
+  fs.writeFileSync(path.join(root, "index.html"), "<p>hi</p>");
+  fs.writeFileSync(path.join(root, "app.mjs"), "export default 1;");
+  fs.writeFileSync(path.join(root, "transcript.jsonl"), "{}");
+  fs.writeFileSync(path.join(root, "sub", "index.html"), "<p>sub</p>");
+  const { previewPort, stop } = await bootServer();
+  const get = (p) => fetch(`http://127.0.0.1:${previewPort}${p}`, { redirect: "manual" });
+  try {
+    // preview.listen() runs just after the "online" line; wait for it.
+    for (let i = 0; i < 100; i++) {
+      if (await get("/").then(() => true, () => false)) break;
+      await sleep(50);
+    }
+    assert.equal((await get(`/${dir}/`)).status, 200);
+    assert.equal((await get(`/${dir}/app.mjs`)).headers.get("content-type"), "text/javascript");
+    for (const hidden of ["transcript.jsonl", "Transcript.JSONL", "transcript.jsonl.", "sub/../transcript.jsonl"]) {
+      assert.equal((await get(`/${dir}/${hidden}`)).status, 404, hidden);
+    }
+    const slash = await get(`/${dir}/sub?x=1`);
+    assert.equal(slash.status, 301);
+    assert.equal(slash.headers.get("location"), `/${dir}/sub/?x=1`);
+  } finally {
+    await stop();
+    fs.rmSync(root, { recursive: true, force: true });
   }
 });

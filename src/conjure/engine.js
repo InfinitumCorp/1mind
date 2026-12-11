@@ -96,7 +96,8 @@ function reservedPath(p) {
   const norm = flat.split("/").reduce((acc, seg) => {
     if (seg === "" || seg === ".") return acc;
     if (seg === "..") { acc.pop(); return acc; }
-    acc.push(seg);
+    // Windows and macOS open "Conjure.json" (and, on Windows, "conjure.json.") as conjure.json.
+    acc.push(seg.toLowerCase().replace(/[. ]+$/, ""));
     return acc;
   }, []);
   return norm.length === 1 && RESERVED.has(norm[0]);
@@ -121,6 +122,9 @@ function validateInput(name, input) {
 export function slugify(s) {
   return (s || "conjured").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48) || "conjured";
 }
+
+/** Filesystem errors caused by the path the model chose; it gets the message and can try another. */
+const PATH_ERRORS = new Set(["ENOENT", "EISDIR", "ENOTDIR", "EEXIST", "ENAMETOOLONG", "EINVAL"]);
 
 export class ConjureError extends Error {}
 export class ConjureCancelled extends ConjureError {
@@ -158,6 +162,28 @@ class Transcript {
     const body = this.lines.map((l) => JSON.stringify(l)).join("\n") + "\n";
     await fs.appendFile(path.join(root, "transcript.jsonl"), body, "utf8");
   }
+}
+
+/**
+ * The planner's reply as a usable plan. Only Claude enforces PLAN_SCHEMA server-side; other
+ * models may wrap the JSON in a code fence or leave fields out.
+ */
+export function parsePlan(text) {
+  const body = String(text).trim().replace(/^```(?:json)?\s*\n([\s\S]*?)\n?```$/i, "$1");
+  let plan;
+  try {
+    plan = JSON.parse(body);
+  } catch {
+    throw new ConjureError("planner did not return valid JSON");
+  }
+  if (!plan || typeof plan !== "object" || !Array.isArray(plan.files)) {
+    throw new ConjureError("planner returned a plan without a file list");
+  }
+  return {
+    ...plan,
+    name: typeof plan.name === "string" && plan.name.trim() ? plan.name : "conjured",
+    files: plan.files.filter((f) => typeof f?.path === "string" && f.path.trim()),
+  };
 }
 
 function checkCancelled(signal) {
@@ -266,14 +292,16 @@ async function forge({ provider, workspace, expected, firstMessage, maxTurns, ma
           }
         }
       } catch (err) {
-        if (!(err instanceof WorkspaceError) && err.code !== "ENOENT") throw err;
+        if (!(err instanceof WorkspaceError) && !PATH_ERRORS.has(err.code)) throw err;
         results.push({ type: "tool_result", tool_use_id: tu.id, is_error: true, content: err.message });
       }
     }
     messages.push({ role: "user", content: results });
   }
 
-  if (!report) report = await verifyWorkspace(workspace, expected);
+  // Verify what is actually being delivered. The last report is stale when the turns ran out after
+  // a fix, or when a file was written after a passing finish in the same turn.
+  report = await verifyWorkspace(workspace, expected);
   return { report, summary, repairs };
 }
 
@@ -314,12 +342,7 @@ export async function conjure({ intent, provider, outDir, maxTurns = 30, maxRepa
     }, signal);
     addUsage(usage, planMsg.usage);
     assertNotRefused(planMsg, "plan");
-    let plan;
-    try {
-      plan = JSON.parse(planMsg.content.filter((b) => b.type === "text").map((b) => b.text).join(""));
-    } catch {
-      throw new ConjureError("planner did not return valid JSON");
-    }
+    const plan = parsePlan(planMsg.content.filter((b) => b.type === "text").map((b) => b.text).join(""));
     emit({ type: "plan", plan });
 
     workspace = await new Workspace(path.join(outDir, `${slugify(plan.name)}-${Date.now().toString(36)}`)).init();
@@ -377,6 +400,11 @@ export async function refine({ dir, change, provider, maxTurns = 30, maxRepairs 
     throw new ConjureError(`no conjure.json in ${dir}; refine works on folders Conjure created`);
   }
 
+  // A refine that is cancelled or fails part-way must leave the deliverable as it was: the
+  // manifest still says "verified" about the files from before.
+  const log = new Set(["transcript.jsonl"]);
+  const before = await workspace.snapshot(log);
+
   try {
     emit({ type: "phase", phase: "refine", workspace: workspace.root });
     const files = (await workspace.list()).filter((f) => !RESERVED.has(f));
@@ -407,6 +435,11 @@ ${change.trim()}
     emit({ type: "done", manifest: updated, workspace: workspace.root, refinement: entry });
     return { ...updated, workspace: workspace.root, refinement: entry };
   } catch (err) {
+    try {
+      await workspace.restore(before, log);
+    } catch (e) {
+      emit({ type: "warning", message: `could not restore the earlier files: ${e.message}` });
+    }
     emit({ type: err instanceof ConjureCancelled ? "cancelled" : "error", message: err.message });
     throw err;
   } finally {

@@ -7,6 +7,9 @@ import { createCustomRouter } from "./llm-router.js";
 export const GOOGLE_PRIORITY = 10;
 export const CLAUDE_PRIORITY = 100;
 let warned = false;
+// A router remembers which of its models are cooling down (a 429 with no quota lasts a day), so
+// the process keeps one per configured provider instead of building a fresh one for every run.
+const shared = new Map();
 
 /** Routers for the configured providers, in priority order: [{ name, priority, router }]. */
 export function customRouters({ env = process.env, fetch, now, warn = (m) => console.warn(`[ai-providers] ${m}`) } = {}) {
@@ -15,9 +18,15 @@ export function customRouters({ env = process.env, fetch, now, warn = (m) => con
   warned = true;
   const out = [];
   for (const e of entries) {
-    const router = e.kind === "gemini"
+    const make = () => e.kind === "gemini"
       ? createGoogleAI({ env: { GEMINI_API_KEY: env[e.apiKeyEnv], ...(e.smart?.[0] ? { GEMINI_SMART_MODEL: e.smart[0] } : {}), ...(e.fast?.[0] ? { GEMINI_FAST_MODEL: e.fast[0] } : {}) }, ...(fetch ? { fetch } : {}), ...(now ? { now } : {}) })
       : createCustomRouter(e, { env, fetch, now });
+    let router;
+    if (env === process.env && !fetch && !now) {
+      const id = JSON.stringify([e, env[e.apiKeyEnv] ?? ""]);
+      if (!shared.has(id)) shared.set(id, make());
+      router = shared.get(id);
+    } else router = make();
     if (router) out.push({ name: e.name, priority: e.priority, router });
   }
   return out.sort((a, b) => a.priority - b.priority);

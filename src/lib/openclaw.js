@@ -11,6 +11,7 @@ import crypto from "node:crypto";
 import { spawn } from "node:child_process";
 import { WORKSPACE } from "../config.js";
 import { DEFAULT_MODEL } from "../conjure/providers.js";
+import { withoutSecrets } from "./builder.js";
 
 export const OPENCLAW_VERSION = "2026.11.3";
 const HOME = path.join(WORKSPACE, "openclaw");
@@ -87,7 +88,8 @@ export async function install({ exec, log }) {
   const pj = path.join(HOME, "package.json");
   if (!fs.existsSync(pj)) fs.writeFileSync(pj, JSON.stringify({ name: "1mind-openclaw-runtime", private: true }, null, 2) + "\n");
   log(`installing openclaw@${OPENCLAW_VERSION} into ${HOME}`);
-  await exec("npm", ["install", `openclaw@${OPENCLAW_VERSION}`, "--save-exact", "--no-audit", "--no-fund"], { cwd: HOME });
+  // Install hooks of ~275 MB of dependencies run here; none of them need 1MIND's secrets.
+  await exec("npm", ["install", `openclaw@${OPENCLAW_VERSION}`, "--save-exact", "--no-audit", "--no-fund"], { cwd: HOME, env: withoutSecrets() });
   const v = installedVersion();
   if (v !== OPENCLAW_VERSION) throw new Error(`expected openclaw ${OPENCLAW_VERSION}, found ${v ?? "nothing"}`);
   return { version: v };
@@ -124,6 +126,16 @@ export function gatewayProcess() {
 
 export const gatewayLogs = (n = 200) => proc.lines.slice(-n);
 
+/**
+ * The gateway's environment. It needs the model keys, but never 1MIND's cookie-signing secret:
+ * agents can read their own environment, and that secret mints console sessions.
+ */
+export function childEnv(env, extra) {
+  const out = { ...env, ...extra };
+  for (const k of Object.keys(out)) if (k.toUpperCase() === "ONEMIND_TOKEN") delete out[k];
+  return out;
+}
+
 /** Starts the managed gateway: loopback bind, token auth, chat completions on. */
 export function startGateway(env = process.env) {
   const s = settings(env);
@@ -135,7 +147,7 @@ export function startGateway(env = process.env) {
   fs.writeFileSync(CONFIG, JSON.stringify(gatewayConfig({ port: s.port, token, model: s.model, workspace: path.join(STATE, "agent-workspace") }), null, 2) + "\n", { mode: 0o600 });
   const child = spawn(process.execPath, [BIN, "gateway", "--port", String(s.port)], {
     cwd: STATE,
-    env: { ...env, OPENCLAW_STATE_DIR: STATE, OPENCLAW_CONFIG_PATH: CONFIG, OPENCLAW_GATEWAY_TOKEN: token, OPENCLAW_GATEWAY_PORT: String(s.port), NO_COLOR: "1", FORCE_COLOR: "0" },
+    env: childEnv(env, { OPENCLAW_STATE_DIR: STATE, OPENCLAW_CONFIG_PATH: CONFIG, OPENCLAW_GATEWAY_TOKEN: token, OPENCLAW_GATEWAY_PORT: String(s.port), NO_COLOR: "1", FORCE_COLOR: "0" }),
     windowsHide: true,
     stdio: ["ignore", "pipe", "pipe"],
   });

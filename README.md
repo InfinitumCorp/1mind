@@ -16,7 +16,7 @@ GitHub (InfinitumCorp/*) ──► PULL ──► BUILD ──► RED TEAM ─�
 | **Red Team** | Adversarial self-assessment of Infinitum assets: secret sweep, dependency audit, GitHub posture, external surface (DNS, TLS, headers, exposed `.git`/`.env`). Findings are triaged in place. |
 | **Conjure** | The Conjure engine, built in (`src/conjure`): one-line intent → planned, forged, verified, repaired deliverable. Previews served from a separate origin (port 4401). |
 | **Jobs** | Every long operation is a cancellable job with a live log. |
-| **Audit** | Append-only `data/audit.jsonl` of every action, login and scan. |
+| **Audit** | Append-only `data/audit.jsonl` of every action, login and scan. Actions taken by a signed-in person record their Cumulus ID (`by`). |
 
 ## Run
 
