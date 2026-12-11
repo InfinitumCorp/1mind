@@ -44,6 +44,16 @@ test("workspace rejects paths that escape the root", async () => {
   assert.equal(await ws.write("nested/ok.txt", "hi"), "nested/ok.txt");
 });
 
+test("workspace rejects names Windows treats as devices or trims", async () => {
+  const ws = await new Workspace(await tmp()).init();
+  for (const bad of ["nul", "NUL.txt", "con.js", "a/aux.html", "com1", "lpt9.log", "index.html.", "dir /x.js", "x.js "]) {
+    await assert.rejects(ws.write(bad, "x"), WorkspaceError, `should reject ${JSON.stringify(bad)}`);
+  }
+  for (const ok of ["console.js", "nullable.js", "com10.txt", "a/./b.js", ".env.example"]) {
+    assert.equal(await ws.write(ok, "x"), ok.replace("./", ""));
+  }
+});
+
 test("verifier catches syntax errors, bad JSON, missing files and weak HTML", async () => {
   const ws = await new Workspace(await tmp()).init();
   await ws.write("bad.js", "function (");

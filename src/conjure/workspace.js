@@ -9,6 +9,9 @@ const MAX_FILES = 60;
 // touching them), so they never count against the user file cap: filling the workspace to MAX_FILES
 // with real deliverables must not make the manifest write fail.
 const RESERVED = new Set(["conjure.json", "transcript.jsonl"]);
+// Windows opens these as devices in any folder and with any extension ("nul.txt" discards what is
+// written, "con.js" is the console), and drops a trailing dot or space from a name.
+const WIN_DEVICE = /^(con|prn|aux|nul|com[0-9\u00b9\u00b2\u00b3]|lpt[0-9\u00b9\u00b2\u00b3])(\..*)?$/i;
 
 export class Workspace {
   constructor(root) {
@@ -28,6 +31,13 @@ export class Workspace {
     if (relPath.includes("\\")) throw new WorkspaceError(`path escapes the workspace: ${relPath}`);
     // On NTFS "name:stream" writes into the file "name", sidestepping checks on the name.
     if (relPath.includes(":")) throw new WorkspaceError(`path must not contain ":": ${relPath}`);
+    // Checked on every host: deliverables are zipped and opened on Windows too.
+    for (const seg of relPath.split("/")) {
+      if (seg === "" || seg === "." || seg === "..") continue;
+      if (WIN_DEVICE.test(seg) || /[. ]$/.test(seg)) {
+        throw new WorkspaceError(`path is not a valid file name on Windows: ${relPath}`);
+      }
+    }
     const target = path.resolve(this.root, relPath);
     const rel = path.relative(this.root, target);
     if (rel === "" || rel === ".." || rel.startsWith(".." + path.sep) || path.isAbsolute(rel)) {
