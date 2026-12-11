@@ -16,6 +16,8 @@ export function validateEntry(raw) {
   if (!/^[a-z0-9][a-z0-9._-]{0,39}$/i.test(name)) return { error: "name is missing or invalid" };
   const tag = `provider "${name}"`;
   for (const k of Object.keys(raw)) if (SECRET_FIELDS.test(k)) return { error: `${tag}: embeds a key field "${k}"; use apiKeyEnv` };
+  // A string or array here would be read as headers "0", "1", ... and break every call at fetch time.
+  if (raw.headers != null && (typeof raw.headers !== "object" || Array.isArray(raw.headers))) return { error: `${tag}: headers must be an object of header names to values` };
   for (const k of Object.keys(raw.headers || {})) if (SECRET_HEADERS.test(k)) return { error: `${tag}: header "${k}" would embed a key; use apiKeyEnv` };
   if (LOOKS_LIKE_KEY.test(JSON.stringify(raw))) return { error: `${tag}: contains what looks like a literal key; use apiKeyEnv` };
   if (!KINDS.includes(raw.kind)) return { error: `${tag}: kind must be one of ${KINDS.join(", ")}` };

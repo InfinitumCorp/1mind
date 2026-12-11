@@ -163,3 +163,11 @@ test("a run cancelled during model discovery does not blank the model list for t
   await assert.rejects(r.chat([{ role: "user", content: "x" }], { signal: ctl.signal }), { name: "AbortError" });
   assert.equal(await r.chat([{ role: "user", content: "x" }]), "ok");
 });
+
+test("headers that are not an object are rejected instead of becoming headers named 0, 1, ...", () => {
+  for (const headers of ["x-trace: 1", [["x-api-key", "abc"]], 7]) {
+    assert.match(validateEntry({ ...MISTRAL, headers }).error, /headers must be an object/);
+  }
+  assert.deepEqual(validateEntry({ ...MISTRAL, headers: { "x-trace": "1" } }).entry.headers, { "x-trace": "1" });
+  assert.deepEqual(validateEntry({ ...MISTRAL, headers: null }).entry.headers, {});
+});
