@@ -46,7 +46,9 @@ export function startJob({ kind, title, target }, fn) {
   audit("job.start", { job: job.id, kind, title, target });
 
   const log = (line, level = "info") => {
-    for (const l of String(line).split(/\r?\n/)) {
+    // A lone \r ends a line too (progress output redraws with it), and a CRLF that arrives
+    // split across two chunks must not leave a stray \r on the first line.
+    for (const l of String(line).split(/\r\n|\r|\n/)) {
       if (!l.trim()) continue;
       job.log.push({ t: Date.now(), level, l: l.slice(0, 2000) });
     }

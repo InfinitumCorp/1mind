@@ -97,3 +97,16 @@ test("lineBuffer holds a partial line until its end and flushes the rest", async
   b.push("x".repeat(9000));
   assert.equal(got.at(-1).length, 9000, "an endless line is not held back forever");
 });
+
+test("a job log splits on a lone \\r and leaves no stray \\r from a CRLF split across chunks", async () => {
+  let done;
+  const finished = new Promise((r) => (done = r));
+  const job = startJob({ kind: "crlf", title: "crlf" }, (ctx) => {
+    ctx.log("10%\r50%\r100%\n");
+    ctx.log("first\r");
+    ctx.log("\nsecond");
+    done();
+  });
+  await finished;
+  assert.deepEqual(getJob(job.id).log.map((e) => e.l), ["10%", "50%", "100%", "first", "second"]);
+});
