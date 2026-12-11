@@ -26,19 +26,26 @@ export async function readBody(req) {
   return parts.join("");
 }
 
+function rejectShadowedConversion(key, value) {
+  if (key === "toString" || key === "valueOf") throw httpError(400, `"${key}" is not allowed as a key in the request body`);
+  return value;
+}
+
 /**
  * Parses the request body as JSON; {} when empty or when the body is not a JSON
- * object (null, a number, a string, an array). 400 only when the JSON itself is
- * malformed. Treating non-objects as {} keeps handlers from crashing on them.
+ * object (null, a number, a string, an array). 400 when the JSON is malformed, or
+ * when any object in it has a "toString" or "valueOf" key: those shadow the methods
+ * String() needs, so a handler would throw (500). Treating non-objects as {} keeps
+ * handlers from crashing on them.
  */
 export async function readJson(req) {
   const s = await readBody(req);
   if (!s || !s.trim()) return {};
   let value;
   try {
-    value = JSON.parse(s);
-  } catch {
-    throw httpError(400, "request body is not valid JSON");
+    value = JSON.parse(s, rejectShadowedConversion);
+  } catch (e) {
+    throw e.status ? e : httpError(400, "request body is not valid JSON");
   }
   if (!value || typeof value !== "object" || Array.isArray(value)) return {};
   return value;

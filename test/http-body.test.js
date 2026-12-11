@@ -75,3 +75,10 @@ test("httpError tags errors with a status without changing the message", () => {
   assert.equal(e.message, "conflict");
   assert.equal(e.status, 409);
 });
+
+test("a key that would break String() on a field is a 400, at any depth", async () => {
+  for (const body of ['{"intent":{"toString":1}}', '{"message":[{"toString":null,"valueOf":null}]}', '{"valueOf":1}']) {
+    await assert.rejects(readJson(streamOf(body)), (e) => e.status === 400, `body: ${body}`);
+  }
+  assert.deepEqual(await readJson(streamOf('{"intent":"toString"}')), { intent: "toString" });
+});
