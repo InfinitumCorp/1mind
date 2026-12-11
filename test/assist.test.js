@@ -40,3 +40,12 @@ test("both are off until configured and say how to connect", async () => {
   assert.match((await p.json()).error, /CONJURE_URL/);
   assert.equal(await assist(new Request("http://127.0.0.1/api/overview"), "cid_owner"), null);
 });
+
+test("an oversized body to /api/scalvs or /api/predict is a 413, not a 500", async () => {
+  const { toWebRequest } = await import("../src/openclaw/openclaw.mjs");
+  const { toWebRequest: toWebRequest2 } = await import("../src/conjure-forecast/conjure.mjs");
+  for (const adapt of [toWebRequest, toWebRequest2]) {
+    const req = { method: "POST", url: "/api/predict", headers: { "content-type": "application/json" }, async *[Symbol.asyncIterator]() { for (let i = 0; i < 3; i++) yield Buffer.alloc(32 * 1024, 120); } };
+    await assert.rejects(adapt(req), (e) => e.status === 413 && /too large/.test(e.message));
+  }
+});

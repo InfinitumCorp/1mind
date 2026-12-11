@@ -229,7 +229,7 @@ export async function toWebRequest(req, base = "http://localhost") {
     let size = 0;
     for await (const c of req) {
       size += c.length;
-      if (size > 64 * 1024) throw new Error("body too large");
+      if (size > 64 * 1024) throw Object.assign(new Error("body too large"), { status: 413 }); // a client error, not a 500
       chunks.push(c);
     }
     body = Buffer.concat(chunks);
