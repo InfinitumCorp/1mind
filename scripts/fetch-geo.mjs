@@ -101,28 +101,35 @@ async function getBuf(fetchImpl, url, maxBytes, timeoutMs) {
 export async function fetchGeo({ lock, destDir, fetchImpl = globalThis.fetch, timeoutMs = 5 * 60 * 1000 } = {}) {
   if (!lock?.datasets?.length) throw new Error("lockfile has no datasets");
   fs.mkdirSync(destDir, { recursive: true });
-  const saved = [];
-  for (const entry of lock.datasets) {
-    assertEntry(entry);
-    const sumBuf = await getBuf(fetchImpl, entry.sha256sumUrl, SUM_MAX, timeoutMs);
-    const official = parseOfficialSum(sumBuf.toString("utf8"), entry.asset);
-    if (official !== entry.sha256.toLowerCase()) {
-      throw new Error(`checksum mismatch for ${entry.name}: official .sha256sum ${official} does not match lockfile ${entry.sha256.toLowerCase()}`);
-    }
-    const tmp = path.join(destDir, `.${entry.name}.partial`);
-    const finalPath = path.join(destDir, entry.name);
-    try {
+  // All or nothing: download and verify every dataset into a .partial file first,
+  // and only then move them into place, so a failure on one dataset never leaves
+  // geoip.dat and geosite.dat from different lockfile releases.
+  const staged = [];
+  try {
+    for (const entry of lock.datasets) {
+      assertEntry(entry);
+      const sumBuf = await getBuf(fetchImpl, entry.sha256sumUrl, SUM_MAX, timeoutMs);
+      const official = parseOfficialSum(sumBuf.toString("utf8"), entry.asset);
+      if (official !== entry.sha256.toLowerCase()) {
+        throw new Error(`checksum mismatch for ${entry.name}: official .sha256sum ${official} does not match lockfile ${entry.sha256.toLowerCase()}`);
+      }
+      const tmp = path.join(destDir, `.${entry.name}.partial`);
+      const finalPath = path.join(destDir, entry.name);
+      staged.push({ entry, tmp, finalPath });
       const buf = await getBuf(fetchImpl, entry.url, DAT_MAX, timeoutMs);
       const actual = crypto.createHash("sha256").update(buf).digest("hex");
       assertChecksums({ name: entry.name, actual, official, locked: entry.sha256 });
       fs.writeFileSync(tmp, buf);
       const onDisk = crypto.createHash("sha256").update(fs.readFileSync(tmp)).digest("hex");
       if (onDisk !== actual) throw new Error(`checksum mismatch for ${entry.name}: disk write changed bytes`);
-      fs.renameSync(tmp, finalPath);
-    } catch (e) {
-      fs.rmSync(tmp, { force: true });
-      throw e;
     }
+  } catch (e) {
+    for (const s of staged) fs.rmSync(s.tmp, { force: true });
+    throw e;
+  }
+  const saved = [];
+  for (const { entry, tmp, finalPath } of staged) {
+    fs.renameSync(tmp, finalPath);
     saved.push({ name: entry.name, sha256: entry.sha256.toLowerCase(), path: finalPath });
     console.log(`${entry.name}  ${entry.sha256.toLowerCase()}  ok`);
   }

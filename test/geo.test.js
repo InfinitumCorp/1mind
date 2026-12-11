@@ -348,3 +348,24 @@ test("fetch script gives up on a stalled download instead of hanging", async () 
   );
   assert.equal(fs.existsSync(path.join(dest, "geoip.dat")), false);
 });
+
+test("fetch script leaves the existing datasets alone when a later dataset fails", async () => {
+  const dest = fs.mkdtempSync(path.join(os.tmpdir(), "geo-fetch-atomic-"));
+  fs.writeFileSync(path.join(dest, "geoip.dat"), "old-geoip");
+  fs.writeFileSync(path.join(dest, "geosite.dat"), "old-geosite");
+  const ip = sampleLock(Buffer.from("new-geoip"), "geoip.dat", "v2fly/geoip", "geoip.dat");
+  const site = sampleLock(Buffer.from("new-geosite"), "geosite.dat", "v2fly/domain-list-community", "dlc.dat");
+  const map = {
+    [ip.entry.sha256sumUrl]: Buffer.from(ip.sum),
+    [ip.entry.url]: ip.bytes,
+    [site.entry.sha256sumUrl]: Buffer.from(site.sum),
+    [site.entry.url]: Buffer.from("tampered"),
+  };
+  await assert.rejects(
+    () => fetchGeo({ lock: { datasets: [ip.entry, site.entry] }, destDir: dest, fetchImpl: fakeFetch(map) }),
+    /checksum mismatch for geosite\.dat/,
+  );
+  assert.equal(fs.readFileSync(path.join(dest, "geoip.dat"), "utf8"), "old-geoip");
+  assert.equal(fs.readFileSync(path.join(dest, "geosite.dat"), "utf8"), "old-geosite");
+  assert.deepEqual(fs.readdirSync(dest).filter((f) => f.endsWith(".partial")), []);
+});
