@@ -186,6 +186,28 @@ export function parsePlan(text) {
   };
 }
 
+/**
+ * The plan's file list in the form workspace.list() reports, so verification compares like with
+ * like. A planner may write "/index.html", "src//app.js", "./src/./app.js" or "src\\app.js" for a
+ * file the builder writes as "src/app.js", list a folder ("assets/"), or name a file no workspace can
+ * hold ("nul.txt", "../x"). Left raw, each of those is a "planned file was not written" failure that
+ * no repair can clear: the run burns its repair budget and the deliverable is marked unverified.
+ */
+export function plannedFiles(plan, workspace) {
+  const out = new Set();
+  for (const f of plan.files) {
+    const raw = f.path.trim().replace(/\\/g, "/");
+    if (raw.endsWith("/")) continue; // a folder, not a file
+    if (reservedPath(raw)) continue;
+    try {
+      out.add(workspace.rel(workspace.resolve(raw.replace(/^\/+/, ""))));
+    } catch (e) {
+      if (!(e instanceof WorkspaceError)) throw e;
+    }
+  }
+  return [...out];
+}
+
 function checkCancelled(signal) {
   if (signal?.aborted) throw new ConjureCancelled();
 }
@@ -346,7 +368,7 @@ export async function conjure({ intent, provider, outDir, maxTurns = 30, maxRepa
     emit({ type: "plan", plan });
 
     workspace = await new Workspace(path.join(outDir, `${slugify(plan.name)}-${Date.now().toString(36)}`)).init();
-    const expected = plan.files.map((f) => f.path.replace(/^\.\//, "")).filter((f) => !RESERVED.has(f));
+    const expected = plannedFiles(plan, workspace);
 
     // ---- 2-3. Forge, verify, repair -------------------------------------
     emit({ type: "phase", phase: "forge", workspace: workspace.root });

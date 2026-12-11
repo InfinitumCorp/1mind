@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { Workspace, WorkspaceError } from "../src/conjure/workspace.js";
 import { verifyWorkspace } from "../src/conjure/verify.js";
-import { conjure, refine, parsePlan, ConjureError } from "../src/conjure/engine.js";
+import { conjure, refine, parsePlan, plannedFiles, ConjureError } from "../src/conjure/engine.js";
 
 const tmp = () => fs.mkdtemp(path.join(os.tmpdir(), "1mind-conjure-"));
 const page = (body) => `<!doctype html><html><head><meta name="viewport" content="width=device-width"><title>t</title></head><body>${body}</body></html>`;
@@ -173,4 +173,18 @@ test("a file broken after a passing finish in the same turn is not delivered as 
   ]);
   const r = await conjure({ intent: "x", provider, outDir });
   assert.equal(r.verification.ok, false);
+});
+
+test("planned files are compared in the form the workspace lists them", async () => {
+  const ws = new Workspace(await tmp());
+  const plan = { files: ["/index.html", "./src/./app.js", "src//app.js", "src\\style.css", "assets/", "nul.txt", "../x.js", "Conjure.json"].map((p) => ({ path: p, purpose: "p" })) };
+  assert.deepEqual(plannedFiles(plan, ws), ["index.html", "src/app.js", "src/style.css"]);
+});
+
+test("a plan with a leading slash and a folder entry still verifies when the files are written", async () => {
+  const plan = { ...PLAN, files: [{ path: "/index.html", purpose: "p" }, { path: "assets/", purpose: "folder" }] };
+  const provider = scripted(JSON.stringify(plan), [["write_file", { path: "index.html", contents: page("hi") }], ["finish", { summary: "ok" }]]);
+  const out = await conjure({ intent: "a page", provider, outDir: await tmp() });
+  assert.equal(out.verification.ok, true, JSON.stringify(out.verification.results.filter((r) => !r.ok)));
+  assert.equal(out.verification.repairs, 0);
 });
