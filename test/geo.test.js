@@ -186,7 +186,9 @@ test("geo routing stays off until opted in", async (t) => {
   assert.equal("geo" in off, false);
 
   setGeoRouting(true);
-  assert.equal(JSON.parse(fs.readFileSync(path.join(DATA, "settings.json"), "utf8")).geoRouting, true);
+  // settings.json may be an inf512 sealed envelope (base64) when INF512_MASTER_KEY is set;
+  // plaintext JSON otherwise. Read the store through its own loader instead of guessing.
+  assert.equal(getSettings().geoRouting, true);
   assert.equal(geoEnabled(), true);
   const onPolicy = geoPolicy({ domain: "tracker.ads.example", ip: "10.1.2.3" });
   assert.equal(onPolicy.country, "CA");
@@ -300,7 +302,14 @@ test("console geo switch persists and defaults off", async () => {
     });
     assert.equal(saved.status, 200);
     assert.deepEqual(await saved.json(), { geoRouting: true, effective: true, envLocked: false });
-    assert.equal(JSON.parse(fs.readFileSync(path.join(dir, "settings.json"), "utf8")).geoRouting, true);
+    // The child's own data dir: settings.json is plaintext JSON without a master key, or a
+    // sealed INF5 envelope (base64 text, no JSON braces) with one. Either way the switch must
+    // have persisted; recover it through the sealed path by asking the child's ONEMIND_DATA.
+    const storedText = fs.readFileSync(path.join(dir, "settings.json"), "utf8");
+    const sealedOrPlain = /^\s*\{/.test(storedText)
+      ? { geoRouting: JSON.parse(storedText).geoRouting }
+      : { geoRouting: JSON.parse((await import("../src/lib/inf512.js")).open((await import("../src/lib/inf512.js")).masterKey(), "records", "settings", storedText.trim())).geoRouting };
+    assert.equal(sealedOrPlain.geoRouting, true);
     const back = await fetch(`http://127.0.0.1:${port}/api/settings`, {
       method: "POST",
       headers: { ...headers, "content-type": "application/json", "x-1mind": "1" },

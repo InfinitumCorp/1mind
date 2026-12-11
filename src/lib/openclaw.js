@@ -12,6 +12,7 @@ import { spawn } from "node:child_process";
 import { WORKSPACE } from "../config.js";
 import { DEFAULT_MODEL } from "../conjure/providers.js";
 import { withoutSecrets } from "./builder.js";
+import { readSecret, writeSecret } from "./inf512.js";
 
 export const OPENCLAW_VERSION = "2026.11.3";
 const HOME = path.join(WORKSPACE, "openclaw");
@@ -67,12 +68,20 @@ export function gatewayConfig({ port, token, model, workspace }) {
 /** The managed gateway's token: env wins, else a persisted random one. */
 export function gatewayToken(env = process.env, f = TOKEN_FILE) {
   if (env.OPENCLAW_GATEWAY_TOKEN) return env.OPENCLAW_GATEWAY_TOKEN;
-  // An empty file (interrupted write, full disk) is replaced: "" is no token at all.
-  const saved = fs.existsSync(f) ? fs.readFileSync(f, "utf8").trim() : "";
-  if (saved) return saved;
+  if (fs.existsSync(f)) {
+    // The stored token is either plaintext (legacy, no master key then) or a base64 INF5 envelope.
+    // An empty file (interrupted write, full disk) is replaced: "" is no token at all.
+    let saved;
+    try {
+      saved = readSecret("secret", "openclaw-gateway", fs.readFileSync(f, "utf8"), { who: "openclaw/gateway-token" });
+    } catch {
+      saved = null;
+    }
+    if (saved && saved.trim()) return saved.trim();
+  }
   fs.mkdirSync(path.dirname(f), { recursive: true });
   const t = crypto.randomBytes(32).toString("base64url");
-  fs.writeFileSync(f, t + "\n", { mode: 0o600 });
+  fs.writeFileSync(f, writeSecret("secret", "openclaw-gateway", t) + "\n", { mode: 0o600 });
   return t;
 }
 
