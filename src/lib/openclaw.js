@@ -64,12 +64,15 @@ export function gatewayConfig({ port, token, model, workspace }) {
   };
 }
 
-function gatewayToken(env = process.env) {
+/** The managed gateway's token: env wins, else a persisted random one. */
+export function gatewayToken(env = process.env, f = TOKEN_FILE) {
   if (env.OPENCLAW_GATEWAY_TOKEN) return env.OPENCLAW_GATEWAY_TOKEN;
-  if (fs.existsSync(TOKEN_FILE)) return fs.readFileSync(TOKEN_FILE, "utf8").trim();
-  fs.mkdirSync(STATE, { recursive: true });
+  // An empty file (interrupted write, full disk) is replaced: "" is no token at all.
+  const saved = fs.existsSync(f) ? fs.readFileSync(f, "utf8").trim() : "";
+  if (saved) return saved;
+  fs.mkdirSync(path.dirname(f), { recursive: true });
   const t = crypto.randomBytes(32).toString("base64url");
-  fs.writeFileSync(TOKEN_FILE, t + "\n", { mode: 0o600 });
+  fs.writeFileSync(f, t + "\n", { mode: 0o600 });
   return t;
 }
 
