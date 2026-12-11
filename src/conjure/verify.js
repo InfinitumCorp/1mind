@@ -59,12 +59,59 @@ function htmlRefs(html) {
   return refs;
 }
 
-/** Relative module imports in a JS file. */
+/**
+ * JS source with its comments blanked out. Strings, template literals and regex literals are
+ * kept, so a "//" in a URL string or a "/*" in a regex does not start a comment.
+ */
+function stripJsComments(src) {
+  let out = "";
+  let i = 0;
+  let prev = ""; // last significant character outside comments, to tell a regex from a division
+  const regexAfter = /[(,=:[!&|?{};+\-*%<>~^]/;
+  while (i < src.length) {
+    const ch = src[i];
+    const next = src[i + 1];
+    if (ch === "/" && next === "/") {
+      while (i < src.length && src[i] !== "\n") i++;
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      const end = src.indexOf("*/", i + 2);
+      i = end < 0 ? src.length : end + 2;
+      out += " ";
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === "`" || (ch === "/" && (prev === "" || regexAfter.test(prev) || /\b(?:return|typeof|case|do|else|in|of|void|yield|await)$/.test(out.trimEnd())))) {
+      let j = i + 1;
+      let inClass = false;
+      while (j < src.length) {
+        const c = src[j];
+        if (c === "\\") j += 2;
+        else if (ch === "/" && c === "[") (inClass = true), j++;
+        else if (ch === "/" && c === "]") (inClass = false), j++;
+        else if (c === ch && !inClass) break;
+        else if (c === "\n" && ch !== "`") break; // unterminated: stop at the line end
+        else j++;
+      }
+      out += src.slice(i, j + 1);
+      i = j + 1;
+      prev = ch;
+      continue;
+    }
+    out += ch;
+    if (!/\s/.test(ch)) prev = ch;
+    i++;
+  }
+  return out;
+}
+
+/** Relative module imports in a JS file. An import inside a comment loads nothing. */
 function jsRefs(src) {
   const refs = [];
   const re = /(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+)(["'])(\.{1,2}\/[^"']+)\1/g;
+  const code = stripJsComments(src);
   let m;
-  while ((m = re.exec(src))) refs.push(m[2]);
+  while ((m = re.exec(code))) refs.push(m[2]);
   return refs;
 }
 
@@ -72,7 +119,7 @@ function jsRefs(src) {
 function cssRefs(src) {
   const refs = [];
   const re = /url\(\s*(["']?)([^"')]+)\1\s*\)/gi;
-  const live = src.replace(/\/\*[\s\S]*?\*\//g, ""); // a url() that is commented out loads nothing
+  const live = scanCss(src).code; // a url() that is commented out loads nothing
   let m;
   while ((m = re.exec(live))) refs.push(m[2].trim());
   return refs;
@@ -102,12 +149,44 @@ function missingRefs(fromFile, refs, files) {
   return [...new Set(missing)];
 }
 
+/**
+ * One pass over a stylesheet: `code` is the CSS without comments, `bare` is also without strings,
+ * `unterminated` says a comment never ends. A "/*" inside a string (content: "/*") is text.
+ */
+function scanCss(src) {
+  let code = "";
+  let bare = "";
+  let unterminated = false;
+  let i = 0;
+  while (i < src.length) {
+    const ch = src[i];
+    if (ch === "/" && src[i + 1] === "*") {
+      const end = src.indexOf("*/", i + 2);
+      if (end < 0) {
+        unterminated = true;
+        break;
+      }
+      i = end + 2;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      let j = i + 1;
+      while (j < src.length && src[j] !== ch && src[j] !== "\n") j += src[j] === "\\" ? 2 : 1;
+      code += src.slice(i, j + 1);
+      i = j + 1;
+      continue;
+    }
+    code += ch;
+    bare += ch;
+    i++;
+  }
+  return { code, bare, unterminated };
+}
+
 function checkCss(src) {
   const problems = [];
-  const opens = (src.match(/\/\*/g) || []).length;
-  const closes = (src.match(/\*\//g) || []).length;
-  if (opens > closes) problems.push("unterminated /* comment");
-  const stripped = src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, "");
+  const { bare: stripped, unterminated } = scanCss(src);
+  if (unterminated) problems.push("unterminated /* comment");
   let depth = 0;
   for (const ch of stripped) {
     if (ch === "{") depth++;

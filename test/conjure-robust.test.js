@@ -227,3 +227,33 @@ test("an inline module's missing local import is a missing file", async () => {
   assert.equal(failed.length, 1);
   assert.match(failed[0].detail, /missing files: \.\/gone\.js$/);
 });
+
+test("a /* inside a CSS string is text, not an unterminated comment", async () => {
+  const ws = await new Workspace(await tmp()).init();
+  await ws.write("a.css", `.q::before { content: "/*"; } .b { background: url(gone.png) } /* real */`);
+  const failed = (await verifyWorkspace(ws)).results.filter((r) => !r.ok);
+  assert.equal(failed.length, 1, JSON.stringify(failed));
+  assert.match(failed[0].detail, /url\(\) points to missing files: gone\.png/);
+  await ws.write("a.css", `.q { color: red } /* never closed`);
+  const [bad] = (await verifyWorkspace(ws)).results.filter((r) => !r.ok);
+  assert.match(bad.detail, /unterminated \/\* comment/);
+});
+
+test("an import inside a JS comment is not a missing file; real ones still are", async () => {
+  const ws = await new Workspace(await tmp()).init();
+  await ws.write("lib.js", "export const x = 1;\n");
+  await ws.write(
+    "main.js",
+    [
+      "// import old from './old.js';",
+      "/* import { y } from \"./legacy.js\"; */",
+      "import { x } from './lib.js';",
+      "const url = 'http://example.com/a'; const re = /\\/*import '.\\/r.js'/;",
+      "import './gone.js';",
+      "export default x + url.length + String(re).length;",
+    ].join("\n"),
+  );
+  const failed = (await verifyWorkspace(ws)).results.filter((r) => !r.ok);
+  assert.equal(failed.length, 1, JSON.stringify(failed));
+  assert.match(failed[0].detail, /imports missing files: \.\/gone\.js$/);
+});
