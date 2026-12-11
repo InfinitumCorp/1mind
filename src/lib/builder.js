@@ -245,11 +245,22 @@ export function buildSteps(scripts, opts = {}) {
   return { steps: parts.flatMap((p) => p.steps), warnings: parts.flatMap((p) => p.warnings) };
 }
 
+/**
+ * The package's own lifecycle script that `npm ci` / `pnpm install` / `yarn install` would run and
+ * that deploys, migrates or publishes something (e.g. "postinstall": "npm run deploy"), or null.
+ */
+export function installHookSideEffect(scripts) {
+  return ["install", "prepublish", "prepare"].find((hook) => scriptHasSideEffect(hook, scripts)) ?? null;
+}
+
 export function installStep(t) {
+  // An install runs the package's own install/prepare hooks; if one deploys, run no scripts at all
+  // (npm, pnpm and yarn cannot skip only the root package's hooks).
+  const ignore = installHookSideEffect(t.scripts) ? ["--ignore-scripts"] : [];
   // --frozen-lockfile fails outright when there is no lockfile to hold to.
-  if (t.pm === "pnpm") return ["pnpm", ["install", t.lock ? "--frozen-lockfile" : "--no-frozen-lockfile"]];
-  if (t.pm === "yarn") return ["yarn", ["install", "--frozen-lockfile"]];
-  return t.lock ? ["npm", ["ci", "--no-audit", "--no-fund"]] : ["npm", ["install", "--no-audit", "--no-fund", "--no-package-lock"]];
+  if (t.pm === "pnpm") return ["pnpm", ["install", t.lock ? "--frozen-lockfile" : "--no-frozen-lockfile", ...ignore]];
+  if (t.pm === "yarn") return ["yarn", ["install", "--frozen-lockfile", ...ignore]];
+  return t.lock ? ["npm", ["ci", "--no-audit", "--no-fund", ...ignore]] : ["npm", ["install", "--no-audit", "--no-fund", "--no-package-lock", ...ignore]];
 }
 
 /** Environment for builds: Git Bash on PATH (Windows) so `bash scripts/*.sh` works. */
@@ -337,6 +348,8 @@ async function buildComponent(dir, t, { exec, log, env }) {
       await run("go", ["build", "./..."]);
       return { status: "ok", warnings };
     case "node": {
+      const hook = installHookSideEffect(t.scripts);
+      if (hook) warnings.push(`install ran with --ignore-scripts: the package's ${hook} hook has a deploy, migration or publish step`);
       await run(...installStep(t));
       let result = { status: "ok", warnings };
       if (t.scripts.build) {

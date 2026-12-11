@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { exec } from "../src/lib/jobs.js";
-import { detect, findComponents, classifyFiles, resolveBin, scriptSteps, plan, buildEnv, withoutSecrets, buildOrder, installStep, buildRepo, buildState, isSideEffect, buildSteps, npmWorkspaceMembers, npmWorkspaceBuild } from "../src/lib/builder.js";
+import { detect, findComponents, classifyFiles, resolveBin, scriptSteps, plan, buildEnv, withoutSecrets, buildOrder, installStep, buildRepo, buildState, isSideEffect, buildSteps, npmWorkspaceMembers, npmWorkspaceBuild, installHookSideEffect } from "../src/lib/builder.js";
 import { repoDir } from "../src/lib/github.js";
 
 function tree(files) {
@@ -155,6 +155,20 @@ test("a dependency cycle still builds every package once", () => {
 test("pnpm install is only frozen when there is a lockfile", () => {
   assert.deepEqual(installStep({ pm: "pnpm", lock: true }), ["pnpm", ["install", "--frozen-lockfile"]]);
   assert.deepEqual(installStep({ pm: "pnpm", lock: false }), ["pnpm", ["install", "--no-frozen-lockfile"]]);
+});
+
+test("an install whose own hooks deploy runs with --ignore-scripts", () => {
+  const deploys = { postinstall: "npm run ship", ship: "wrangler deploy" };
+  assert.equal(installHookSideEffect(deploys), "install");
+  assert.equal(installHookSideEffect({ prepare: "husky && firebase deploy" }), "prepare");
+  assert.equal(installHookSideEffect({ postprepare: "npm publish" }), "prepare");
+  assert.equal(installHookSideEffect({ prepublish: "npm run build", build: "vercel deploy --prod" }), "prepublish");
+  assert.equal(installHookSideEffect({ postinstall: "patch-package", prepare: "husky" }), null);
+  assert.equal(installHookSideEffect(undefined), null);
+  assert.deepEqual(installStep({ pm: "npm", lock: true, scripts: deploys }), ["npm", ["ci", "--no-audit", "--no-fund", "--ignore-scripts"]]);
+  assert.deepEqual(installStep({ pm: "pnpm", lock: true, scripts: deploys }), ["pnpm", ["install", "--frozen-lockfile", "--ignore-scripts"]]);
+  assert.deepEqual(installStep({ pm: "yarn", lock: true, scripts: deploys }), ["yarn", ["install", "--frozen-lockfile", "--ignore-scripts"]]);
+  assert.deepEqual(installStep({ pm: "npm", lock: true, scripts: { prepare: "husky" } }), ["npm", ["ci", "--no-audit", "--no-fund"]]);
 });
 
 test("cancelling a build does not record the product as failed", async () => {
