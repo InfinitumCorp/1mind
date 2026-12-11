@@ -184,7 +184,10 @@ route("POST", "/api/sync", async () => {
   audit("github.sync");
   return { repos: (await listRepos({ fresh: true })).length };
 });
-route("GET", "/api/repos/:name", async ({ name }) => repoDetail(name));
+route("GET", "/api/repos/:name", async ({ name }) => {
+  if (!validRepo(name)) throw httpError(400, "bad repo");
+  return repoDetail(name);
+});
 
 // Pulls and builds work in workspace/repos/<name>: two at once corrupt the checkout or node_modules.
 const assertRepoIdle = (name) => {

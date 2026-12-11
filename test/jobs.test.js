@@ -5,6 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { exec, startJob, cancelJob, getJob, listJobs } from "../src/lib/jobs.js";
+import { productFor, PRODUCTS, DIVISIONS, EXCLUDED } from "../src/lib/products.js";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function until(cond, ms = 30000) {
@@ -65,4 +66,84 @@ test("a running job is never evicted from the list", async () => {
   assert.ok(getJob(long.id), "running job was evicted");
   assert.ok(listJobs().length <= 307);
   release();
+});
+
+const waitFor = async (fn, ms = 3000) => {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    if (fn()) return;
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  throw new Error("timeout");
+};
+
+test("job succeeds and records result and log", async () => {
+  const job = startJob({ kind: "t", title: "ok" }, async ({ log }) => {
+    log("hello\n\nworld");
+    return { n: 1 };
+  });
+  await waitFor(() => getJob(job.id).endedAt);
+  const j = getJob(job.id);
+  assert.equal(j.status, "ok");
+  assert.deepEqual(j.result, { n: 1 });
+  assert.deepEqual(j.log.map((x) => x.l), ["hello", "world"]);
+  assert.equal(j.controller, undefined);
+  assert.ok(listJobs().some((x) => x.id === job.id && x.lines === 2 && !("log" in x)));
+});
+
+test("job failure is recorded", async () => {
+  const job = startJob({ kind: "t", title: "bad" }, async () => { throw new Error("boom"); });
+  await waitFor(() => getJob(job.id).endedAt);
+  assert.equal(getJob(job.id).status, "failed");
+  assert.equal(getJob(job.id).result.error, "boom");
+});
+
+test("cancelJob aborts a running job only", async () => {
+  let started = false;
+  const job = startJob({ kind: "t", title: "c" }, ({ signal }) => new Promise((_, rej) => {
+    started = true;
+    signal.addEventListener("abort", () => rej(new Error("aborted")));
+  }));
+  await waitFor(() => started);
+  assert.equal(cancelJob(job.id), true);
+  await waitFor(() => getJob(job.id).endedAt);
+  assert.equal(getJob(job.id).status, "cancelled");
+  assert.equal(cancelJob(job.id), false);
+  assert.equal(cancelJob("nope"), false);
+  assert.equal(getJob("nope"), null);
+});
+
+test("exec captures stdout and rejects on non-zero exit", async () => {
+  const r = await exec(process.execPath, ["-e", "console.log('hi')"], { capture: true, quiet: true });
+  assert.equal(r.code, 0);
+  assert.equal(r.stdout.trim(), "hi");
+  await assert.rejects(exec(process.execPath, ["-e", "process.exit(3)"], { quiet: true }), /exited with code 3/);
+  const ok = await exec(process.execPath, ["-e", "process.exit(3)"], { quiet: true, allowFail: true });
+  assert.equal(ok.code, 3);
+});
+
+test("exec refuses unsafe args to package-manager shims on Windows", async (t) => {
+  if (process.platform !== "win32") return t.skip("windows only");
+  await assert.rejects(exec("npm", ["run", "x & calc"]), /unsafe argument/);
+});
+
+test("productFor maps known repos and falls back to unassigned", () => {
+  assert.equal(productFor("odin").division, "defense");
+  assert.deepEqual(productFor("mystery"), { product: "mystery", division: "unassigned" });
+  const ids = new Set(DIVISIONS.map((d) => d.id));
+  for (const [repo, p] of Object.entries(PRODUCTS)) assert.ok(ids.has(p.division), `${repo} has unknown division`);
+  for (const r of EXCLUDED) assert.equal(PRODUCTS[r], undefined);
+});
+
+test("job cap evicts finished jobs, never running ones", async () => {
+  let release;
+  const gate = new Promise((r) => (release = r));
+  const long = startJob({ kind: "t", title: "long" }, () => gate);
+  for (let i = 0; i < 305; i++) startJob({ kind: "t", title: "n" + i }, async () => i);
+  await waitFor(() => listJobs().filter((j) => j.status === "running").length === 1, 15000);
+  assert.ok(getJob(long.id), "running job must survive eviction");
+  release();
+  await waitFor(() => getJob(long.id).endedAt, 15000);
+  startJob({ kind: "t", title: "trigger" }, async () => 1);
+  assert.ok(listJobs().length <= 300);
 });

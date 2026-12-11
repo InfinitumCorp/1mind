@@ -39,9 +39,11 @@ export function startJob({ kind, title, target }, fn) {
   };
   jobs.set(job.id, job);
   if (jobs.size > MAX_JOBS) {
-    // Drop the oldest finished job; a running one must stay visible and cancellable.
-    const old = [...jobs.values()].find((j) => j.status !== "running");
-    if (old) jobs.delete(old.id);
+    // Evict the oldest finished jobs; never drop one that is still running.
+    for (const [id, j] of jobs) {
+      if (jobs.size <= MAX_JOBS) break;
+      if (j.status !== "running") jobs.delete(id);
+    }
   }
   audit("job.start", { job: job.id, kind, title, target });
 
