@@ -106,6 +106,7 @@ $("#theme").onclick = () => {
 };
 
 document.addEventListener("keydown", (e) => {
+  if (e.ctrlKey || e.metaKey || e.altKey) return; // browser shortcuts such as Ctrl+1
   if (/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName)) return;
   const map = { 1: "overview", 2: "products", 3: "pipeline", 4: "redteam", 5: "conjure", 6: "openclaw", 7: "jobs", 8: "audit" };
   if (map[e.key]) location.hash = map[e.key];
@@ -223,6 +224,7 @@ function drawGraph(canvas, ov) {
   const tip = $("#tip");
 
   function tick() {
+    if (!canvas.isConnected) return; // the view moved on: stop animating a canvas nobody can see
     if (alpha > 0.005) {
       for (let i = 0; i < nodes.length; i++) for (let j = i + 1; j < nodes.length; j++) {
         const a = nodes[i], b = nodes[j];
@@ -389,7 +391,9 @@ function wireRepoButtons(root = document) {
   $$("[data-build]", root).forEach((b) => (b.onclick = (e) => { e.stopPropagation(); startJob(`/api/repos/${b.dataset.build}/build`, null, `Build ${b.dataset.build}`); }));
 }
 
+let drawerSeq = 0; // only the most recently opened repo may paint the drawer
 async function openRepo(name) {
+  const seq = ++drawerSeq;
   const r = state.ov.repos.find((x) => x.name === name);
   drawer.classList.add("open");
   drawer.innerHTML = `<div class="dh"><div><div class="mono dim up" style="font-size:10px">${esc(divName(r?.division))}</div><h2>${esc(r?.product || name)}</h2><div class="mono faint">${esc(name)}</div></div><span style="flex:1"></span><button class="iconbtn" id="dclose">ESC ✕</button></div><div class="empty">LOADING LIVE PICTURE…</div>`;
@@ -398,9 +402,10 @@ async function openRepo(name) {
   try {
     d = await api(`/api/repos/${encodeURIComponent(name)}`);
   } catch (e) {
-    drawer.querySelector(".empty").textContent = e.message;
+    if (seq === drawerSeq) drawer.querySelector(".empty").textContent = e.message;
     return;
   }
+  if (seq !== drawerSeq) return;
   const fs = (state.findings || []).filter((f) => f.target === name && f.status === "open");
   const alertCell = (v) => (v === null ? `<span class="faint">n/a</span>` : v ? `<b style="color:var(--crit)">${v}</b>` : "0");
   drawer.innerHTML = `<div class="dh"><div><div class="mono dim up" style="font-size:10px">${esc(divName(r?.division))}</div><h2>${esc(r?.product || name)}</h2><div class="mono faint">${esc(name)}</div></div><span style="flex:1"></span><button class="iconbtn" id="dclose">ESC ✕</button></div>
@@ -473,6 +478,7 @@ function wireJobRows() {
 async function viewRedteam() {
   const { findings, scope } = await api("/api/redteam");
   state.findings = findings;
+  if (state.view !== "redteam") return; // navigated away while loading
   const ov = state.ov;
   const pulled = ov.repos.filter((r) => r.local.pulled);
   const list = findings
@@ -492,12 +498,12 @@ async function viewRedteam() {
   </div>
   <div class="grid g-main" style="margin-top:12px">
     <div class="panel"><header>Findings · ${list.length}<span class="r">
-      <select class="f" id="rt-st">${["open", "accepted", "resolved", "false-positive", "all"].map((s) => `<option ${state.rtFilter === s ? "selected" : ""}>${s}</option>`).join("")}</select>
-      <select class="f" id="rt-sev">${["all", "critical", "high", "medium", "low", "info"].map((s) => `<option ${state.sevFilter === s ? "selected" : ""}>${s}</option>`).join("")}</select>
+      <select class="f" id="rt-st">${["open", "accepted", "resolved", "false-positive", "all"].map((s) => `<option value="${s}" ${state.rtFilter === s ? "selected" : ""}>${s}</option>`).join("")}</select>
+      <select class="f" id="rt-sev">${["all", "critical", "high", "medium", "low", "info"].map((s) => `<option value="${s}" ${state.sevFilter === s ? "selected" : ""}>${s}</option>`).join("")}</select>
     </span></header>
     <div class="body flush scroll"><table><thead><tr><th>Sev</th><th>Finding</th><th>Target</th><th>Module</th><th>Seen</th><th>Triage</th></tr></thead><tbody>
     ${list.map((f) => `<tr><td>${sevChip(f.severity)}</td><td>${f.url ? `<a href="${esc(f.url)}" target="_blank" rel="noopener">${esc(f.title)}</a>` : esc(f.title)}<div class="mono faint" style="font-size:10.5px">${esc(f.location || "")}${f.detail ? " · " + esc(f.detail) : ""}</div></td><td class="mono">${esc(f.target)}</td><td class="mono dim">${esc(f.module)}</td><td class="mono faint">${ago(f.lastSeen)}</td>
-      <td><select class="f" data-triage="${f.id}" style="height:22px;font-size:10px">${["open", "accepted", "resolved", "false-positive"].map((s) => `<option ${f.status === s ? "selected" : ""}>${s}</option>`).join("")}</select></td></tr>`).join("") || `<tr><td colspan="6"><div class="empty">NO FINDINGS IN THIS FILTER</div></td></tr>`}
+      <td><select class="f" data-triage="${f.id}" style="height:22px;font-size:10px">${["open", "accepted", "resolved", "false-positive"].map((s) => `<option value="${s}" ${f.status === s ? "selected" : ""}>${s}</option>`).join("")}</select></td></tr>`).join("") || `<tr><td colspan="6"><div class="empty">NO FINDINGS IN THIS FILTER</div></td></tr>`}
     </tbody></table></div></div>
     <div class="panel" style="align-self:start"><header>Authorized external scope</header><div class="body">
       ${scope.domains.map((d) => `<div class="row" style="justify-content:space-between;border-bottom:1px solid var(--line);padding:6px 0"><span class="mono">${esc(d.domain)}</span><span class="row"><span class="mono faint" style="font-size:10px">${esc(d.operator)} · ${ago(d.addedAt)}</span><button class="btn ghost sm" data-rmdom="${esc(d.domain)}">✕</button></span></div>`).join("") || `<div class="mono faint" style="font-size:11px">No external targets yet.</div>`}
@@ -562,6 +568,7 @@ async function assist(kind, text) {
 
 async function viewConjure() {
   const c = await api("/api/conjure");
+  if (state.view !== "conjure") return;
   const running = state.ov.jobs.find((j) => j.kind.startsWith("conjure") && j.status === "running");
   const previewBase = c.previewBase || `http://127.0.0.1:${c.previewPort}`;
   main.innerHTML = `
@@ -583,13 +590,17 @@ async function viewConjure() {
     <td class="row" style="flex-wrap:nowrap"><a class="btn ghost sm" style="display:inline-flex;align-items:center;text-decoration:none" target="_blank" rel="noopener" href="${previewBase}/${encodeURIComponent(d.dir)}/">Open</a><a class="btn ghost sm" style="display:inline-flex;align-items:center;text-decoration:none" href="/api/conjure/download?dir=${encodeURIComponent(d.dir)}">Zip</a><button class="btn ghost sm" data-refine="${esc(d.dir)}" ${running ? "disabled" : ""}>Refine</button></td></tr>`).join("") || `<tr><td colspan="7"><div class="empty">NOTHING CONJURED YET</div></td></tr>`}
   </tbody></table></div></div>`;
   const mock = () => $("#mock").checked;
+  // The poll re-renders this view when a job changes: keep what has been typed.
+  const box = $("#intent");
+  box.value = state.intentDraft || "";
+  box.oninput = () => (state.intentDraft = box.value);
   $("#go").onclick = async () => {
     const intent = $("#intent").value.trim();
     if (!intent) return toast("Describe what to build", true);
     const mention = ASSIST_SCALVS.test(intent) && !ASSIST_CONJURE.test(intent) ? "scalvs" : ASSIST_CONJURE.test(intent) ? "conjure" : null;
     if (mention) return assist(mention, intent);
     const j = await startJob("/api/conjure", { intent, mock: mock() }, "Conjure");
-    if (j?.id) { state.jobSel = j.id; location.hash = "jobs"; }
+    if (j?.id) { state.intentDraft = ""; state.jobSel = j.id; location.hash = "jobs"; }
   };
   $$("[data-refine]").forEach((b) => (b.onclick = async () => {
     const change = prompt(`Change to apply to ${b.dataset.refine}:`);
@@ -607,6 +618,7 @@ const newThread = () => "t" + Date.now().toString(36) + Math.random().toString(3
 
 async function viewOpenclaw() {
   const o = await api("/api/openclaw");
+  if (state.view !== "openclaw") return;
   if (o.error) {
     main.innerHTML = `<h1 class="view">OpenClaw</h1><div class="banner"><b>CONFIG</b><span>${esc(o.error)}</span></div>`;
     return;
@@ -648,7 +660,7 @@ async function viewOpenclaw() {
       <div class="panel"><header>Gateway log</header><div class="body flush scroll" style="max-height:38vh"><pre class="oc-log" id="oc-log">…</pre></div></div>
     </div>
     <div class="panel oc-chat"><header>Operator console<span class="r">
-      <select class="f sm" id="oc-agent">${agentOpts.map((a) => `<option ${a === oc.agent ? "selected" : ""}>${esc(a)}</option>`).join("")}</select>
+      <select class="f sm" id="oc-agent">${agentOpts.map((a) => `<option value="${esc(a)}" ${a === oc.agent ? "selected" : ""}>${esc(a)}</option>`).join("")}</select>
       <button class="btn ghost sm" id="oc-new" title="Start a new OpenClaw session">New thread</button></span></header>
       <div class="body oc-msgs" id="oc-msgs">${msgs}${oc.busy ? `<div class="oc-msg assistant"><div class="who mono">OPENCLAW</div><div class="txt faint">working…</div></div>` : ""}</div>
       <div class="body" style="border-top:1px solid var(--line);display:grid;gap:8px">
@@ -746,6 +758,8 @@ async function paintJob() {
   } catch {
     return;
   }
+  // Another job was picked, or the view changed, while this one was loading.
+  if (j.id !== state.jobSel || !pane.isConnected) return;
   const logEl = $(".log", pane);
   const stick = !logEl || logEl.scrollTop + logEl.clientHeight >= logEl.scrollHeight - 30;
   pane.innerHTML = `<header>${stChip(j.status)} ${esc(j.title)}<span class="r"><span class="mono faint">${dur(j)}</span>${j.status === "running" ? `<button class="btn danger sm" id="cancel">Cancel</button>` : ""}</span></header>
@@ -776,6 +790,7 @@ function auditDetail(rest) {
 
 async function viewAudit() {
   const rows = await api("/api/audit");
+  if (state.view !== "audit") return;
   main.innerHTML = `
   <h1 class="view">Audit</h1>
   <div class="view-sub up">Append-only record of every action taken in 1MIND · data/audit.jsonl</div>
@@ -814,6 +829,7 @@ window.addEventListener("hashchange", () => { closeDrawer(); render(); });
 
 // Live updates: poll state; re-render views that show job state while things are running.
 let lastSig = "";
+let stale = false; // jobs changed while someone was typing; re-render once they leave the field
 let booted = false;
 setInterval(async () => {
   try {
@@ -829,7 +845,11 @@ setInterval(async () => {
   }
   const sig = state.ov.jobs.map((j) => j.id + j.status).join();
   if (state.view === "jobs") return paintJob().then(() => sig !== lastSig && viewJobs()).finally(() => (lastSig = sig));
-  if (sig !== lastSig && ["pipeline", "products", "conjure", "openclaw"].includes(state.view) && !document.activeElement?.matches("input,textarea,select")) render();
+  if (sig !== lastSig) stale = true;
+  if (stale && !document.activeElement?.matches("input,textarea,select")) {
+    stale = false;
+    if (["pipeline", "products", "conjure", "openclaw"].includes(state.view)) render();
+  }
   if (sig !== lastSig) state.findings = (await api("/api/redteam")).findings;
   lastSig = sig;
 }, 2500);

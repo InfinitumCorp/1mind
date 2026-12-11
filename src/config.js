@@ -21,13 +21,12 @@ export const CONJURED_DIR = path.join(WORKSPACE, "conjured");
 for (const d of [DATA, REPOS_DIR, CONJURED_DIR]) fs.mkdirSync(d, { recursive: true });
 
 /** Console access token: env wins, else a persisted random one (inf512-sealed at rest when a master key is set). */
-export function accessToken() {
+export function accessToken(f = path.join(ROOT, ".1mind-token")) {
   if (process.env.ONEMIND_TOKEN) return process.env.ONEMIND_TOKEN;
-  const f = path.join(ROOT, ".1mind-token");
   if (fs.existsSync(f)) {
-    const raw = fs.readFileSync(f, "utf8");
-    const v = readSecret("secret", "onemind-access", raw, { who: ".1mind-token" });
-    if (v) return v;
+    // An empty file (interrupted write, full disk) is replaced: signing cookies with "" would let anyone forge them.
+    const v = readSecret("secret", "onemind-access", fs.readFileSync(f, "utf8"), { who: ".1mind-token" });
+    if (v && v.trim()) return v.trim();
   }
   const t = crypto.randomBytes(24).toString("base64url");
   fs.writeFileSync(f, writeSecret("secret", "onemind-access", t) + "\n", { mode: 0o600 });

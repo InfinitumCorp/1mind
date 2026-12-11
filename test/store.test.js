@@ -32,3 +32,25 @@ test("readAudit skips a torn line and keeps the rest", () => {
   assert.equal(after.length, before + 2);
   assert.equal(after[0].action, "test.two");
 });
+
+test("readAudit returns the newest entries from a large log, across read windows", () => {
+  const f = path.join(DATA, "audit.jsonl");
+  // Long multibyte entries, so a window starts mid-line (and mid-character) and has to widen.
+  const line = (i) => JSON.stringify({ action: `bulk.${i}`, note: "é".repeat(1500) }) + "\n";
+  fs.appendFileSync(f, Array.from({ length: 300 }, (_, i) => line(i)).join(""));
+  const got = readAudit(50);
+  assert.equal(got.length, 50);
+  assert.deepEqual([got[0].action, got[49].action], ["bulk.299", "bulk.250"]);
+  assert.ok(readAudit(100000).length >= 300);
+});
+
+test("readAudit returns newest first, honors limit, and audit returns the entry", () => {
+  const a = audit("_t.order.one", { n: 1 });
+  audit("_t.order.two", { n: 2 });
+  assert.equal(a.action, "_t.order.one");
+  assert.match(a.ts, /^\d{4}-\d{2}-\d{2}T/);
+  const two = readAudit(2);
+  assert.equal(two.length, 2);
+  assert.equal(two[0].action, "_t.order.two");
+  assert.equal(two[1].action, "_t.order.one");
+});

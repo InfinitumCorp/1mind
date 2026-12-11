@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { detect, findComponents, classifyFiles, resolveBin, scriptSteps, plan, buildEnv } from "../src/lib/builder.js";
+import { exec } from "../src/lib/jobs.js";
+import { detect, findComponents, classifyFiles, resolveBin, scriptSteps, plan, buildEnv, withoutSecrets, buildOrder, installStep, buildRepo, buildState, isSideEffect, buildSteps } from "../src/lib/builder.js";
+import { repoDir } from "../src/lib/github.js";
 
 function tree(files) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "1mind-build-"));
@@ -116,4 +118,102 @@ test("wasm-bindgen cdylib crates are detected for a wasm build", () => {
   const t = detect(tree({ "Cargo.toml": '[lib]\ncrate-type = ["cdylib"]\n[dependencies]\nwasm-bindgen = "=0.2.100"\n' }));
   assert.deepEqual(t, { kind: "rust", wasm: true });
   assert.equal(detect(tree({ "Cargo.toml": "[package]\nname='x'\n" })).wasm, false);
+});
+
+test("build processes do not inherit 1MIND's secrets", async () => {
+  const fake = {
+    PATH: process.env.PATH ?? process.env.Path,
+    ONEMIND_TOKEN: "s1",
+    Anthropic_Api_Key: "s2",
+    MY_LLM_KEY: "s3",
+    NPM_TOKEN: "theirs",
+    AI_PROVIDERS_JSON: JSON.stringify([{ name: "x", kind: "openai", baseUrl: "https://x.test/v1", apiKeyEnv: "MY_LLM_KEY", smart: ["m"] }]),
+  };
+  const off = withoutSecrets(fake);
+  assert.deepEqual(Object.keys(off).sort(), ["Anthropic_Api_Key", "MY_LLM_KEY", "ONEMIND_TOKEN"]);
+  // And through exec: an undefined override really removes the variable from the child.
+  process.env.ONEMIND_TOKEN = "s1";
+  try {
+    const r = await exec(process.execPath, ["-p", "process.env.ONEMIND_TOKEN === undefined"], { env: withoutSecrets(), capture: true, quiet: true });
+    assert.equal(r.stdout.trim(), "true");
+  } finally {
+    delete process.env.ONEMIND_TOKEN;
+  }
+});
+
+test("workspace packages build after the workspace packages they depend on", () => {
+  const p = (name, dependencies = {}, devDependencies = {}) => ({ path: name, pkg: { name, dependencies, devDependencies } });
+  const members = [p("app", { ui: "workspace:*", react: "^19" }), p("docs"), p("ui", {}, { tokens: "workspace:*" }), p("tokens"), { path: "broken", pkg: null }];
+  assert.deepEqual(buildOrder(members).map((m) => m.path), ["tokens", "ui", "app", "docs", "broken"]);
+});
+
+test("a dependency cycle still builds every package once", () => {
+  const p = (name, dep) => ({ path: name, pkg: { name, dependencies: { [dep]: "*" } } });
+  assert.deepEqual(buildOrder([p("a", "b"), p("b", "a")]).map((m) => m.path), ["b", "a"]);
+});
+
+test("pnpm install is only frozen when there is a lockfile", () => {
+  assert.deepEqual(installStep({ pm: "pnpm", lock: true }), ["pnpm", ["install", "--frozen-lockfile"]]);
+  assert.deepEqual(installStep({ pm: "pnpm", lock: false }), ["pnpm", ["install", "--no-frozen-lockfile"]]);
+});
+
+test("cancelling a build does not record the product as failed", async () => {
+  const name = "cancel-probe-repo";
+  const dir = repoDir(name);
+  fs.mkdirSync(path.join(dir, ".git"), { recursive: true });
+  fs.writeFileSync(path.join(dir, "go.mod"), "module x\n");
+  try {
+    const cancelled = async (cmd) => {
+      if (cmd === "git") return { stdout: "abc1234\n" };
+      throw Object.assign(new Error("The operation was aborted"), { name: "AbortError" });
+    };
+    await assert.rejects(buildRepo(name, { exec: cancelled, log: () => {} }), { name: "AbortError" });
+    assert.equal(buildState()[name], undefined);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("deploys, migrations and publishes are recognised however they are spelled", () => {
+  for (const s of [
+    "npm run db:migrate", "npm run -s db:push", "pnpm db:migrate", "yarn deploy", "npm publish", "pnpm --filter web run deploy",
+    "yarn workspace api migrate", "prisma migrate deploy", "npx prisma db push --accept-data-loss", "pnpm exec prisma migrate deploy",
+    "pnpm prisma migrate deploy", "drizzle-kit push", "DATABASE_URL=x drizzle-kit migrate", "cross-env CI=1 wrangler deploy",
+    "wrangler pages deploy dist", "supabase db push", "vercel --prod", "firebase deploy --only hosting", "convex deploy", "eas submit -p ios",
+  ]) assert.equal(isSideEffect(s), true, s);
+  for (const s of [
+    "prisma generate", "npx prisma generate", "drizzle-kit generate", "wrangler deploy --dry-run --outdir dist", "wrangler types", "vercel build",
+    "vite build", "next build", "npm run build", "pnpm --filter deploy-tool build", "pnpm -r run build", "yarn build", "tsc -p publish.json",
+    "node scripts/seed-icons.mjs", "supabase gen types typescript", "constructor x", "npm install",
+  ]) assert.equal(isSideEffect(s), false, s);
+});
+
+test("a build script's migration and deploy steps are dropped, the rest still runs", () => {
+  const dir = withVite();
+  const { steps, warnings } = scriptSteps("prisma migrate deploy && vite build && wrangler deploy && node scripts/env.mjs drizzle-kit push", { dir });
+  assert.deepEqual(steps, [["node", ["node_modules/vite/bin/vite.js", "build"]]]);
+  assert.equal(warnings.length, 3);
+});
+
+test("a side effect inside shell syntax that cannot be split stops the script from running", () => {
+  for (const script of ["vite build; prisma migrate deploy", 'vite build && wrangler deploy --message "ship"', "(cd web && wrangler deploy)", "vite build || npm run deploy"]) {
+    const { steps, blocked } = scriptSteps(script, { dir: withVite() });
+    assert.deepEqual(steps, [], script);
+    assert.match(blocked, /side-effect step/, script);
+  }
+  const clean = scriptSteps('vite build; echo "done"', { dir: withVite() });
+  assert.deepEqual(clean.steps, [["npm", ["run", "build"]]]);
+  assert.equal(clean.blocked, undefined);
+});
+
+test("prebuild and postbuild run around the build, without their deploys", () => {
+  const dir = withVite();
+  const r = buildSteps({ prebuild: "node scripts/gen.mjs", build: "vite build", postbuild: "node scripts/copy.mjs && wrangler deploy" }, { dir });
+  assert.deepEqual(r.steps, [["node", ["scripts/gen.mjs"]], ["node", ["node_modules/vite/bin/vite.js", "build"]], ["node", ["scripts/copy.mjs"]]]);
+  assert.equal(r.warnings.length, 1);
+  // Through `npm run build` the hooks run by themselves: not listed twice, and a deploy in one blocks it.
+  assert.deepEqual(buildSteps({ prebuild: "node scripts/gen.mjs", build: "vite build; echo ok" }, { dir }).steps, [["npm", ["run", "build"]]]);
+  const blocked = buildSteps({ build: "vite build; echo ok", postbuild: "wrangler deploy" }, { dir });
+  assert.deepEqual(blocked.steps, []);
+  assert.match(blocked.blocked, /pre\/post hook/);
 });

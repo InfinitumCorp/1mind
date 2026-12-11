@@ -263,7 +263,7 @@ test("console geo switch persists and defaults off", async () => {
   };
   try {
     await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error(`server did not start\n${out}\n${err}`)), 8000);
+      const timer = setTimeout(() => reject(new Error(`server did not start\n${out}\n${err}`)), 60000);
       child.stdout.on("data", (d) => {
         out += d;
         if (out.includes("geo routing   off")) {

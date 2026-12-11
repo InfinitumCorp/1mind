@@ -11,6 +11,7 @@ import crypto from "node:crypto";
 import { spawn } from "node:child_process";
 import { WORKSPACE } from "../config.js";
 import { DEFAULT_MODEL } from "../conjure/providers.js";
+import { withoutSecrets } from "./builder.js";
 import { readSecret, writeSecret } from "./inf512.js";
 
 export const OPENCLAW_VERSION = "2026.11.3";
@@ -64,21 +65,23 @@ export function gatewayConfig({ port, token, model, workspace }) {
   };
 }
 
-function gatewayToken(env = process.env) {
+/** The managed gateway's token: env wins, else a persisted random one. */
+export function gatewayToken(env = process.env, f = TOKEN_FILE) {
   if (env.OPENCLAW_GATEWAY_TOKEN) return env.OPENCLAW_GATEWAY_TOKEN;
-  if (fs.existsSync(TOKEN_FILE)) {
+  if (fs.existsSync(f)) {
     // The stored token is either plaintext (legacy, no master key then) or a base64 INF5 envelope.
-    let raw;
+    // An empty file (interrupted write, full disk) is replaced: "" is no token at all.
+    let saved;
     try {
-      raw = readSecret("secret", "openclaw-gateway", fs.readFileSync(TOKEN_FILE, "utf8"), { who: "openclaw/gateway-token" });
+      saved = readSecret("secret", "openclaw-gateway", fs.readFileSync(f, "utf8"), { who: "openclaw/gateway-token" });
     } catch {
-      raw = null;
+      saved = null;
     }
-    if (raw) return raw.trim();
+    if (saved && saved.trim()) return saved.trim();
   }
-  fs.mkdirSync(STATE, { recursive: true });
+  fs.mkdirSync(path.dirname(f), { recursive: true });
   const t = crypto.randomBytes(32).toString("base64url");
-  fs.writeFileSync(TOKEN_FILE, writeSecret("secret", "openclaw-gateway", t) + "\n", { mode: 0o600 });
+  fs.writeFileSync(f, writeSecret("secret", "openclaw-gateway", t) + "\n", { mode: 0o600 });
   return t;
 }
 
@@ -97,7 +100,8 @@ export async function install({ exec, log }) {
   const pj = path.join(HOME, "package.json");
   if (!fs.existsSync(pj)) fs.writeFileSync(pj, JSON.stringify({ name: "1mind-openclaw-runtime", private: true }, null, 2) + "\n");
   log(`installing openclaw@${OPENCLAW_VERSION} into ${HOME}`);
-  await exec("npm", ["install", `openclaw@${OPENCLAW_VERSION}`, "--save-exact", "--no-audit", "--no-fund"], { cwd: HOME });
+  // Install hooks of ~275 MB of dependencies run here; none of them need 1MIND's secrets.
+  await exec("npm", ["install", `openclaw@${OPENCLAW_VERSION}`, "--save-exact", "--no-audit", "--no-fund"], { cwd: HOME, env: withoutSecrets() });
   const v = installedVersion();
   if (v !== OPENCLAW_VERSION) throw new Error(`expected openclaw ${OPENCLAW_VERSION}, found ${v ?? "nothing"}`);
   return { version: v };
@@ -134,6 +138,16 @@ export function gatewayProcess() {
 
 export const gatewayLogs = (n = 200) => proc.lines.slice(-n);
 
+/**
+ * The gateway's environment. It needs the model keys, but never 1MIND's cookie-signing secret:
+ * agents can read their own environment, and that secret mints console sessions.
+ */
+export function childEnv(env, extra) {
+  const out = { ...env, ...extra };
+  for (const k of Object.keys(out)) if (k.toUpperCase() === "ONEMIND_TOKEN") delete out[k];
+  return out;
+}
+
 /** Starts the managed gateway: loopback bind, token auth, chat completions on. */
 export function startGateway(env = process.env) {
   const s = settings(env);
@@ -145,7 +159,7 @@ export function startGateway(env = process.env) {
   fs.writeFileSync(CONFIG, JSON.stringify(gatewayConfig({ port: s.port, token, model: s.model, workspace: path.join(STATE, "agent-workspace") }), null, 2) + "\n", { mode: 0o600 });
   const child = spawn(process.execPath, [BIN, "gateway", "--port", String(s.port)], {
     cwd: STATE,
-    env: { ...env, OPENCLAW_STATE_DIR: STATE, OPENCLAW_CONFIG_PATH: CONFIG, OPENCLAW_GATEWAY_TOKEN: token, OPENCLAW_GATEWAY_PORT: String(s.port), NO_COLOR: "1", FORCE_COLOR: "0" },
+    env: childEnv(env, { OPENCLAW_STATE_DIR: STATE, OPENCLAW_CONFIG_PATH: CONFIG, OPENCLAW_GATEWAY_TOKEN: token, OPENCLAW_GATEWAY_PORT: String(s.port), NO_COLOR: "1", FORCE_COLOR: "0" }),
     windowsHide: true,
     stdio: ["ignore", "pipe", "pipe"],
   });

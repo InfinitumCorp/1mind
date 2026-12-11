@@ -4,6 +4,7 @@ import path from "node:path";
 import { exec } from "./jobs.js";
 import { REPOS_DIR } from "../config.js";
 import { productFor, EXCLUDED } from "./products.js";
+import { httpError } from "./http-body.js";
 
 const REPO_NAME = /^[A-Za-z0-9._-]{1,100}$/;
 export const validRepo = (n) => typeof n === "string" && REPO_NAME.test(n) && n !== "." && n !== ".." && !EXCLUDED.has(n);
@@ -45,7 +46,17 @@ async function ghJson(args, { allowFail = false } = {}) {
   }
 }
 
-export const api = (route) => ghJson(["api", "-H", "Accept:application/vnd.github+json", route], { allowFail: true });
+const apiArgs = (route) => ["api", "-H", "Accept:application/vnd.github+json", route];
+export const api = (route) => ghJson(apiArgs(route), { allowFail: true });
+
+/**
+ * Every page of a list endpoint as one array; `api` alone stops at the first page. A page that
+ * fails makes the whole result `{ error }`, so a partial list is never mistaken for all of it.
+ */
+export async function apiAll(route, run = ghJson) {
+  const pages = await run([...apiArgs(route), "--paginate", "--slurp"], { allowFail: true });
+  return Array.isArray(pages) ? pages.flat() : pages;
+}
 
 let repoCache = { at: 0, data: null };
 export async function listRepos({ fresh = false } = {}) {
@@ -93,6 +104,21 @@ export function localState(name) {
   return { pulled: true, branch: head, path: dir };
 }
 
+/**
+ * Runs a clone into `dir`. A clone that is cancelled or dies part-way can leave the folder behind,
+ * and every later pull would fail on it, so a folder this attempt created is removed again.
+ */
+export async function cloneInto(dir, clone) {
+  const existed = fs.existsSync(dir);
+  try {
+    await clone();
+  } catch (e) {
+    // Windows can hold the files for a moment after the process tree is killed.
+    if (!existed) await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => {});
+    throw e;
+  }
+}
+
 /** Clone or fast-forward a repo into the 1MIND workspace. */
 export async function pullRepo(name, { exec: run }) {
   const o = await owner();
@@ -107,16 +133,32 @@ export async function pullRepo(name, { exec: run }) {
     await run("git", ["-C", dir, "fetch", "--prune", "origin"]);
     await run("git", ["-C", dir, "pull", "--ff-only"]);
   } else {
-    await run("gh", ["repo", "clone", `${o}/${name}`, dir]);
+    await cloneInto(dir, () => run("gh", ["repo", "clone", `${o}/${name}`, dir]));
   }
   const { stdout } = await run("git", ["-C", dir, "log", "-1", "--format=%h %s (%cr)"], { capture: true });
   invalidateRepos();
   return { head: stdout.trim() };
 }
 
+/** Ruleset rules that stop someone force-pushing or pushing straight to a branch. */
+const GUARDS = new Set(["non_fast_forward", "pull_request", "update", "required_status_checks", "merge_queue"]);
+
+/**
+ * Whether a branch is protected, by classic branch protection or by a ruleset (which the classic
+ * endpoint knows nothing about and answers 404 for). Returns { protected, answers }, where
+ * `answers` are the raw API results so a caller can tell an outage from a "no".
+ */
+export async function branchProtection(get, base, branch) {
+  const classic = await get(`${base}/branches/${branch}/protection`);
+  if (!classic?.error) return { protected: true, answers: [classic] };
+  const rules = await get(`${base}/rules/branches/${branch}`);
+  const guarded = Array.isArray(rules) && rules.some((r) => GUARDS.has(r?.type));
+  return { protected: guarded, answers: guarded ? [rules] : [classic, rules] };
+}
+
 /** Live operational picture for one repo: commits, PRs, CI, security alerts, protection. */
 export async function repoDetail(name) {
-  if (!validRepo(name)) throw new Error("invalid repo name");
+  if (!validRepo(name)) throw httpError(400, "invalid repo name");
   const o = await owner();
   const base = `repos/${o}/${name}`;
   const repos = await listRepos();
@@ -126,10 +168,10 @@ export async function repoDetail(name) {
     api(`${base}/commits?per_page=8`),
     api(`${base}/pulls?state=open&per_page=20`),
     api(`${base}/actions/runs?per_page=8`),
-    api(`${base}/dependabot/alerts?state=open&per_page=50`),
-    api(`${base}/secret-scanning/alerts?state=open&per_page=50`),
-    api(`${base}/code-scanning/alerts?state=open&per_page=50`),
-    api(`${base}/branches/${branch}/protection`),
+    apiAll(`${base}/dependabot/alerts?state=open&per_page=100`),
+    apiAll(`${base}/secret-scanning/alerts?state=open&per_page=100`),
+    apiAll(`${base}/code-scanning/alerts?state=open&per_page=100`),
+    branchProtection(api, base, branch),
   ]);
   const arr = (x) => (Array.isArray(x) ? x : []);
   return {
@@ -142,6 +184,6 @@ export async function repoDetail(name) {
       secretScanning: Array.isArray(secrets) ? secrets.length : null,
       codeScanning: Array.isArray(codescan) ? codescan.length : null,
     },
-    protected: !protection?.error,
+    protected: protection.protected,
   };
 }

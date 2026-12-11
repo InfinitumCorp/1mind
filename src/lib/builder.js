@@ -8,6 +8,7 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { repoDir } from "./github.js";
 import { load, save } from "./store.js";
+import { loadProviderEntries } from "./llm-config.js";
 
 const has = (dir, f) => fs.existsSync(path.join(dir, f));
 const readJson = (f) => {
@@ -18,8 +19,54 @@ const readJson = (f) => {
   }
 };
 
-/** `npm run <name>` segments matching this are side effects, never part of a 1MIND build. */
+/** Package scripts named like this are side effects, never part of a 1MIND build. */
 export const SIDE_EFFECT = /^(db:|migrate|deploy|release|publish|seed|upload|push)/i;
+/** Tools whose subcommands (flags removed) change something outside the checkout. */
+const SIDE_EFFECT_TOOLS = {
+  prisma: /^(migrate (deploy|dev|reset)|db (push|seed|execute))\b/,
+  "drizzle-kit": /^(push|migrate|drop)/,
+  knex: /^(migrate|seed):/,
+  sequelize: /^db:/,
+  "sequelize-cli": /^db:/,
+  payload: /^migrate\b/,
+  supabase: /^(db (push|reset)|migration up|functions deploy|secrets set)\b/,
+  wrangler: /^(deploy|publish|pages (deploy|publish)|d1 (execute|migrations apply)|secret put)\b/,
+  vercel: /^(deploy|promote)\b/,
+  netlify: /^deploy\b/,
+  firebase: /^deploy\b/,
+  convex: /^deploy\b/,
+  eas: /^(build|submit|update)\b/,
+  gh: /^release\b/,
+};
+/** Package-manager flags whose value is the next word, so it is not mistaken for a script name. */
+const PM_VALUE_FLAGS = new Set(["--filter", "-F", "--dir", "-C", "--prefix", "--workspace"]);
+
+/** True when one `&&` segment of a build script deploys, migrates or publishes something. */
+export function isSideEffect(segment) {
+  let words = segment.trim().split(/\s+/);
+  // Leading VAR=value assignments and env wrappers don't change which command runs.
+  while (words.length && (/^[A-Za-z_]\w*=/.test(words[0]) || words[0] === "cross-env")) words = words.slice(1);
+  const [cmd, ...rest] = words;
+  const positional = [];
+  for (let i = 0; i < rest.length; i++) {
+    if (PM_VALUE_FLAGS.has(rest[i]) && PMS.has(cmd)) i++;
+    else if (!rest[i].startsWith("-")) positional.push(rest[i]);
+  }
+  if (PMS.has(cmd)) {
+    let [sub, ...args] = positional;
+    if (sub === "workspace") [sub, ...args] = args.slice(1); // yarn workspace <name> <script>
+    const after = (word) => rest.slice(rest.indexOf(word) + 1).join(" ");
+    if (cmd === "npx") return sub ? isSideEffect(`${sub} ${after(sub)}`) : false;
+    if (sub === "exec" || sub === "dlx") return args.length ? isSideEffect(`${args[0]} ${after(args[0])}`) : false;
+    if (sub === "run" || sub === "run-script") sub = args[0];
+    // `pnpm db:push` and `yarn deploy` run scripts without "run"; `pnpm prisma ...` runs a binary.
+    if (sub && Object.hasOwn(SIDE_EFFECT_TOOLS, sub)) return isSideEffect(`${sub} ${after(sub)}`);
+    return SIDE_EFFECT.test(sub || "");
+  }
+  if (!Object.hasOwn(SIDE_EFFECT_TOOLS, cmd) || rest.includes("--dry-run")) return false;
+  if (cmd === "vercel" && rest.includes("--prod") && positional[0] !== "build") return true;
+  return SIDE_EFFECT_TOOLS[cmd].test(positional.join(" "));
+}
 const SKIP_DIRS = new Set(["node_modules", ".git", "docs", "dist", "build", "target", "out", "vendor", ".venv", "venv", "__pycache__", "examples", "test", "tests", ".github", "supabase"]);
 const PMS = new Set(["npm", "pnpm", "yarn", "npx"]);
 const SYSTEM = new Set(["node", "bash", "sh", "python", "python3", "go", "cargo", "git", "java", "cmd", "npm", "pnpm", "yarn", "npx", "corepack"]);
@@ -117,23 +164,29 @@ export function resolveBin(dir, name, roots = [dir]) {
  * - `a && b` runs as separate steps, so a side-effect segment (`npm run db:migrate`) can be dropped.
  * - Local binaries (vite, tsc) run as `node <bin.js>`: no shell, no `.cmd` shim, works on Windows.
  * - `node wrapper.mjs vite build` (the app-builder env wrapper) has its `vite` rewritten the same way.
- * Scripts with shell syntax beyond `&&` fall back to `<pm> run <name>`.
+ * Scripts with shell syntax beyond `&&` fall back to `<pm> run <name>` (`viaPm`), unless they
+ * contain a side effect: that can't be cut out, so the script is not run at all (`blocked`).
  */
 export function scriptSteps(script, { pm = "npm", name = "build", dir = ".", roots } = {}) {
   const warnings = [];
   const fallback = () => {
-    if (/run\s+(db:|migrate|deploy|publish|seed)/.test(script)) warnings.push(`"${name}" contains a side-effect step but uses shell syntax 1MIND cannot split; running it as-is`);
-    return { steps: [[pm, ["run", name]]], warnings };
+    const effect = script.split(/&&|\|\||[;|\n]/).map((s) => s.trim()).find(isSideEffect);
+    if (effect) return { steps: [], warnings, blocked: `"${name}" not run: it has a side-effect step ("${effect}") inside shell syntax 1MIND cannot split` };
+    return { steps: [[pm, ["run", name]]], warnings, viaPm: true };
   };
   if (/[|;<>`$"'()]/.test(script.replace(/&&/g, "")) || /\|\|/.test(script)) return fallback();
   const steps = [];
   for (const seg of script.split("&&").map((s) => s.trim()).filter(Boolean)) {
     const [cmd, ...rest] = seg.split(/\s+/);
-    if (PMS.has(cmd) && rest[0] === "run" && SIDE_EFFECT.test(rest[1] || "")) {
+    if (isSideEffect(seg)) {
       warnings.push(`skipped side-effect step "${seg}"`);
       continue;
     }
     if (cmd === "node" && rest.length >= 2) {
+      if (isSideEffect(rest.slice(1).join(" "))) {
+        warnings.push(`skipped side-effect step "${seg}"`);
+        continue;
+      }
       const bin = rest[1].startsWith("-") ? null : resolveBin(dir, rest[1], roots);
       steps.push(bin ? ["node", [rest[0], "node", bin, ...rest.slice(2)]] : ["node", rest]);
       continue;
@@ -149,8 +202,27 @@ export function scriptSteps(script, { pm = "npm", name = "build", dir = ".", roo
   return { steps, warnings };
 }
 
-function installStep(t) {
-  if (t.pm === "pnpm") return ["pnpm", ["install", "--frozen-lockfile"]];
+/**
+ * The build script with its `prebuild` / `postbuild` hooks, as the package manager would run
+ * them. Running the steps directly would otherwise skip the hooks (code generation, usually).
+ */
+export function buildSteps(scripts, opts = {}) {
+  const [pre, main, post] = ["prebuild", "build", "postbuild"].map((name) => (scripts[name] ? scriptSteps(scripts[name], { ...opts, name }) : null));
+  const parts = [pre, main, post].filter(Boolean);
+  const blocked = parts.find((p) => p.blocked)?.blocked;
+  if (blocked) return { steps: [], warnings: parts.flatMap((p) => p.warnings), blocked };
+  // `<pm> run build` runs the hooks itself, side effects and all; run them here only if they are clean.
+  if (main.viaPm) {
+    const effect = [pre, post].flatMap((p) => p?.warnings ?? [])[0];
+    if (effect) return { steps: [], warnings: [], blocked: `"build" not run: its pre/post hook has a side effect (${effect}) that "${opts.pm || "npm"} run build" would execute` };
+    return main;
+  }
+  return { steps: parts.flatMap((p) => p.steps), warnings: parts.flatMap((p) => p.warnings) };
+}
+
+export function installStep(t) {
+  // --frozen-lockfile fails outright when there is no lockfile to hold to.
+  if (t.pm === "pnpm") return ["pnpm", ["install", t.lock ? "--frozen-lockfile" : "--no-frozen-lockfile"]];
   if (t.pm === "yarn") return ["yarn", ["install", "--frozen-lockfile"]];
   return t.lock ? ["npm", ["ci", "--no-audit", "--no-fund"]] : ["npm", ["install", "--no-audit", "--no-fund", "--no-package-lock"]];
 }
@@ -163,6 +235,20 @@ export function buildEnv(env = process.env, platform = process.platform) {
   const cur = env[key] || "";
   if (!fs.existsSync(path.join(gitBin, "bash.exe")) || cur.toLowerCase().includes(gitBin.toLowerCase())) return {};
   return { [key]: `${cur};${gitBin}` };
+}
+
+/** 1MIND's own secrets (session signing key, model and search keys). */
+const OWN_SECRETS = ["ONEMIND_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "GEMINI_API_KEY", "GOOGLE_API_KEY", "OPENCLAW_GATEWAY_TOKEN", "AI_API_KEY", "OMNIROUTE_API_KEY", "CONJURE_PRODUCT_KEY", "BRAVE_SEARCH_API_KEY", "YANDEX_SEARCH_API_KEY"];
+
+/**
+ * Env overrides that remove 1MIND's secrets from a child process. A build runs the repo's own
+ * scripts and its dependencies' install hooks, none of which need them.
+ */
+export function withoutSecrets(env = process.env) {
+  const names = new Set([...OWN_SECRETS, ...loadProviderEntries(env).entries.map((e) => e.apiKeyEnv).filter(Boolean)]);
+  // spawn() leaves out variables whose value is undefined. Match any case: Windows ignores it.
+  const upper = new Set([...names].map((n) => n.toUpperCase()));
+  return Object.fromEntries(Object.keys(env).filter((k) => upper.has(k.toUpperCase())).map((k) => [k, undefined]));
 }
 
 const once = (fn) => {
@@ -180,6 +266,11 @@ const rustTargets = once(() => tryRun("rustup", ["target", "list", "--installed"
 const onPath = (exe) => (process.env.PATH || process.env.Path || "").split(path.delimiter).some((d) => d && fs.existsSync(path.join(d, exe)));
 /** True on a windows-gnu Rust host that has no MinGW dlltool to link raw-dylib imports. */
 export const gnuWithoutDlltool = once(() => process.platform === "win32" && /host: \S*windows-gnu/.test(tryRun("rustc", ["-vV"])) && !onPath("dlltool.exe"));
+
+/** A cancelled step is not a failed build: let it end the run without recording a result. */
+const unlessCancelled = (e) => {
+  if (e.name === "AbortError") throw e;
+};
 
 /** Builds one component; returns { status, warnings, error, packages? }. */
 async function buildComponent(dir, t, { exec, log, env }) {
@@ -224,8 +315,9 @@ async function buildComponent(dir, t, { exec, log, env }) {
       await run(...installStep(t));
       let result = { status: "ok", warnings };
       if (t.scripts.build) {
-        const s = scriptSteps(t.scripts.build, { pm: t.pm, dir });
+        const s = buildSteps(t.scripts, { pm: t.pm, dir });
         warnings.push(...s.warnings);
+        if (s.blocked) throw new Error(s.blocked);
         for (const [c, a] of s.steps) await run(c, a);
       } else if (t.workspace && t.pm === "pnpm") {
         result = await buildPnpmWorkspace(dir, { exec, log, env, warnings });
@@ -238,6 +330,7 @@ async function buildComponent(dir, t, { exec, log, env }) {
           try {
             await run(t.pm, ["run", "typecheck"]);
           } catch (e) {
+            unlessCancelled(e);
             const msg = `typecheck: ${e.message.slice(0, 300)}`;
             result = { ...result, status: result.status === "ok" ? "failed" : result.status, error: [result.error, msg].filter(Boolean).join(" | ") };
           }
@@ -250,6 +343,26 @@ async function buildComponent(dir, t, { exec, log, env }) {
   }
 }
 
+/**
+ * Workspace packages ({ path, pkg }) with each one after the workspace packages it depends on,
+ * so a library is built before the app that imports its output. Otherwise keeps the given order;
+ * a dependency cycle is broken where it is met.
+ */
+export function buildOrder(packages) {
+  const byName = new Map(packages.filter((p) => p.pkg?.name).map((p) => [p.pkg.name, p]));
+  const seen = new Set();
+  const out = [];
+  const visit = (p) => {
+    if (seen.has(p)) return;
+    seen.add(p);
+    const deps = { ...p.pkg?.peerDependencies, ...p.pkg?.optionalDependencies, ...p.pkg?.devDependencies, ...p.pkg?.dependencies };
+    for (const name of Object.keys(deps)) if (byName.has(name)) visit(byName.get(name));
+    out.push(p);
+  };
+  packages.forEach(visit);
+  return out;
+}
+
 /** pnpm workspace: build each package separately so one broken package doesn't hide the rest. */
 async function buildPnpmWorkspace(root, { exec, log, env, warnings }) {
   const { stdout } = await exec("pnpm", ["-r", "ls", "--json", "--depth", "-1"], { cwd: root, capture: true, quiet: true, env });
@@ -258,18 +371,19 @@ async function buildPnpmWorkspace(root, { exec, log, env, warnings }) {
     pkgs = JSON.parse(stdout);
   } catch {}
   const packages = [];
-  for (const p of pkgs) {
-    if (!p.path || path.resolve(p.path) === path.resolve(root)) continue;
-    const script = readJson(path.join(p.path, "package.json"))?.scripts?.build;
-    if (!script) continue;
+  const members = pkgs.filter((p) => p.path && path.resolve(p.path) !== path.resolve(root)).map((p) => ({ path: p.path, pkg: readJson(path.join(p.path, "package.json")) }));
+  for (const p of buildOrder(members)) {
+    if (!p.pkg?.scripts?.build) continue;
     const rel = path.relative(root, p.path).split(path.sep).join("/");
     log(`── ${rel}`);
-    const s = scriptSteps(script, { pm: "pnpm", dir: p.path, roots: [p.path, root] });
+    const s = buildSteps(p.pkg.scripts, { pm: "pnpm", dir: p.path, roots: [p.path, root] });
     warnings.push(...s.warnings.map((w) => `${rel}: ${w}`));
     try {
+      if (s.blocked) throw new Error(s.blocked);
       for (const [c, a] of s.steps) await exec(c, a, { cwd: p.path, log, env });
       packages.push({ path: rel, status: "ok" });
     } catch (e) {
+      unlessCancelled(e);
       log(`✗ ${rel}: ${e.message}`, "error");
       packages.push({ path: rel, status: "failed", error: e.message.slice(0, 300) });
     }
@@ -325,7 +439,7 @@ export async function buildRepo(name, { exec, log }) {
   }
 
   log(`strategy: ${p.mode} · ${p.components.map((c) => `${c.path}=${c.t.kind}`).join(", ")}`);
-  const env = buildEnv();
+  const env = { ...buildEnv(), ...withoutSecrets() };
   const components = [];
   for (const c of p.components) {
     if (p.mode === "multi") log(`━ component ${c.path} (${c.t.kind})`);
@@ -333,6 +447,7 @@ export async function buildRepo(name, { exec, log }) {
       const r = await buildComponent(path.join(dir, c.path), c.t, { exec, log, env });
       components.push({ path: c.path, toolchain: c.t.kind, ...r });
     } catch (e) {
+      unlessCancelled(e);
       log(`✗ ${c.path}: ${e.message}`, "error");
       components.push({ path: c.path, toolchain: c.t.kind, status: "failed", error: e.message.slice(0, 500), warnings: [] });
     }

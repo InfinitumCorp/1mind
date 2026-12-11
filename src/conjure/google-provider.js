@@ -1,5 +1,6 @@
 // Conjure provider backed by the Google AI router (Gemini free tier), plus a failover wrapper.
 // Speaks Anthropic-shaped messages to the engine and OpenAI-compatible chat to Google.
+import Anthropic from "@anthropic-ai/sdk";
 import { GoogleUnavailable, stripThought } from "../lib/google-ai.js";
 
 let ids = 0;
@@ -70,7 +71,18 @@ export class GoogleProvider {
   }
 }
 
-/** Tries each provider in order; a Google failure falls through to the next. */
+/**
+ * True when another provider is worth trying: a router gave up, or the Claude API is out of
+ * quota, overloaded, down or unreachable. A bad request or a cancelled run is not.
+ */
+export function canFailOver(e) {
+  if (e instanceof GoogleUnavailable) return true;
+  if (e instanceof Anthropic.APIUserAbortError) return false;
+  if (e instanceof Anthropic.APIConnectionError) return true;
+  return e instanceof Anthropic.APIError && [401, 402, 403, 429, 500, 502, 503, 504, 529].includes(e.status);
+}
+
+/** Tries each provider in order; one that is unavailable falls through to the next. */
 export class FailoverProvider {
   constructor(providers) {
     this.providers = providers;
@@ -87,7 +99,7 @@ export class FailoverProvider {
         this.model = p.model;
         return r;
       } catch (e) {
-        if (!(e instanceof GoogleUnavailable) || args.signal?.aborted) throw e;
+        if (!canFailOver(e) || args.signal?.aborted) throw e;
         lastErr = e;
       }
     }

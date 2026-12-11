@@ -4,5 +4,8 @@ node_modules/
 workspace/
 data/*.json
 data/*.jsonl
+# The store's leftovers: half-written files and damaged ones kept for inspection. They hold real data.
+data/*.tmp
+data/*.corrupt-*
 !data/scope.example.json
 *.zip

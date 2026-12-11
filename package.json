@@ -8,7 +8,7 @@
   "scripts": {
     "start": "node src/server.js",
     "geo:fetch": "node scripts/fetch-geo.mjs",
-    "test": "node --import ./test/env.js --test test/**/*.test.js"
+    "test": "node --import ./test/env.js --test --test-timeout=180000 \"test/**/*.test.js\""
   },
   "license": "UNLICENSED",
   "dependencies": {

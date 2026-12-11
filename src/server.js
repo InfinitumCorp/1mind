@@ -6,7 +6,7 @@ import fsp from "node:fs/promises";
 import path from "node:path";
 import { ROOT, PORT, PREVIEW_PORT, CONJURED_DIR, accessToken, hasClaude, hasLiveModel, makeProvider } from "./config.js";
 import { applyGeoCli, settingsView, updateGeoRouting } from "./lib/geo.js";
-import { audit, readAudit } from "./lib/store.js";
+import { audit, readAudit, actingAs } from "./lib/store.js";
 import { startJob, listJobs, getJob, cancelJob } from "./lib/jobs.js";
 import { listRepos, repoDetail, pullRepo, validRepo, owner, invalidateRepos } from "./lib/github.js";
 import { buildRepo, buildState } from "./lib/builder.js";
@@ -70,7 +70,6 @@ const clientIp = (req) => {
   const real = String(req.headers["x-real-ip"] || "");
   return TRUST_PROXY && loopback && /^[0-9a-fA-F:.]{2,45}$/.test(real) ? real : peer;
 };
-const authed = (req) => Boolean(sessionCid(req));
 
 const SEC_HEADERS = {
   "x-content-type-options": "nosniff",
@@ -89,7 +88,13 @@ ${CID.owners.length ? "" : `<div class="err">NO OWNERS SET · ADD YOUR CUMULUS I
 <button autofocus>SIGN IN WITH CUMULUS ID</button>
 <button class="alt" name="create" value="1">CREATE A CUMULUS ID</button></form></body></html>`;
 
-const MIME = { ".html": "text/html; charset=utf-8", ".css": "text/css", ".js": "text/javascript", ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon" };
+// Browsers refuse to run a module script served as text/plain, so .mjs matters in particular.
+const MIME = {
+  ".html": "text/html; charset=utf-8", ".htm": "text/html; charset=utf-8", ".css": "text/css",
+  ".js": "text/javascript", ".mjs": "text/javascript", ".json": "application/json", ".wasm": "application/wasm",
+  ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp", ".ico": "image/x-icon",
+  ".woff": "font/woff", ".woff2": "font/woff2", ".mp3": "audio/mpeg", ".mp4": "video/mp4",
+};
 
 async function serveStatic(res, rel) {
   const f = path.join(PUBLIC, rel === "/" ? "index.html" : rel);
@@ -130,6 +135,9 @@ function conjureEvents(log) {
 
 /* ---------- overview ---------- */
 
+// The console prints every field of an audit entry; `by` is kept for the file on disk.
+const consoleAudit = (limit) => readAudit(limit).map(({ by, ...entry }) => entry);
+
 async function overview() {
   let repos = [];
   let ghError = null;
@@ -153,7 +161,7 @@ async function overview() {
     scope: rt.getScope(),
     jobs: listJobs().slice(0, 30),
     conjure: { live: hasLiveModel(), deliverables: (await deliverables()).length },
-    audit: readAudit(40),
+    audit: consoleAudit(40),
     now: new Date().toISOString(),
   };
 }
@@ -176,20 +184,34 @@ route("POST", "/api/sync", async () => {
   audit("github.sync");
   return { repos: (await listRepos({ fresh: true })).length };
 });
-route("GET", "/api/repos/:name", async ({ name }) => repoDetail(name));
+route("GET", "/api/repos/:name", async ({ name }) => {
+  if (!validRepo(name)) throw httpError(400, "bad repo");
+  return repoDetail(name);
+});
+
+// Pulls and builds work in workspace/repos/<name>: two at once corrupt the checkout or node_modules.
+const assertRepoIdle = (name) => {
+  const busy = listJobs().find((j) => j.status === "running" && (j.kind.startsWith("fleet-") || ((j.kind === "pull" || j.kind === "build") && (!name || j.target === name))));
+  if (busy) throw httpError(409, `already running: ${busy.title}`);
+};
 route("POST", "/api/repos/:name/pull", async ({ name }) => {
   if (!validRepo(name)) throw httpError(400, "bad repo");
+  assertRepoIdle(name);
   return startJob({ kind: "pull", title: `Pull ${name}`, target: name }, (ctx) => pullRepo(name, ctx));
 });
 route("POST", "/api/repos/:name/build", async ({ name }) => {
   if (!validRepo(name)) throw httpError(400, "bad repo");
+  assertRepoIdle(name);
   return startJob({ kind: "build", title: `Build ${name}`, target: name }, (ctx) => buildRepo(name, ctx));
 });
 route("POST", "/api/fleet/:op", async ({ op }) => {
-  if (!["pull", "build", "deploy-check"].includes(op) && op !== "pull-build") throw httpError(400, "bad op");
+  if (!["pull", "build", "pull-build"].includes(op)) throw httpError(400, "bad op");
+  assertRepoIdle();
   return startJob({ kind: `fleet-${op}`, title: `Fleet ${op}` }, async (ctx) => {
     const net = { log: ctx.log, signal: ctx.signal };
-    const repos = (await withNetworkRetry(() => listRepos({ fresh: true }), { ...net, retries: 4 })).filter((r) => !r.archived);
+    const all = (await withNetworkRetry(() => listRepos({ fresh: true }), { ...net, retries: 4 })).filter((r) => !r.archived);
+    // "build" works on what is already here; repos that were never pulled are not build failures.
+    const repos = op === "build" ? all.filter((r) => r.local.pulled) : all;
     ctx.log(`fleet ${op}: ${repos.length} repos`);
     const summary = { ok: [], partial: [], failed: [], skipped: [] };
     for (const r of repos) {
@@ -240,20 +262,28 @@ route("POST", "/api/redteam/scan", async (_, b) => {
     const fn = module === "secrets" ? rt.scanSecrets : rt.scanDeps;
     return startJob({ kind: `redteam-${module}`, title: `Red team · ${module} · ${fleet ? "all pulled repos" : target}`, target }, async (ctx) => {
       let n = 0;
-      for (const r of await repoTargets()) {
+      const targets = await repoTargets();
+      if (!targets.length) throw new Error("no repo is pulled, so there is nothing to scan");
+      const failed = [];
+      for (const r of targets) {
+        if (ctx.signal.aborted) throw new Error("cancelled");
         ctx.log(`━━ ${r}`);
         try {
           n += (await fn(r, ctx)).findings;
         } catch (e) {
           ctx.log(e.message, "error");
+          failed.push({ repo: r, error: e.message });
         }
       }
-      return { findings: n };
+      // A scan that looked at nothing must not finish as "ok, 0 findings": that reads as clean.
+      if (failed.length && failed.length === targets.length) throw new Error(fleet ? `no repo could be scanned: ${failed[0].error}` : failed[0].error);
+      return { findings: n, ...(failed.length ? { failed: failed.map((f) => f.repo) } : {}) };
     });
   }
   if (module === "posture") return startJob({ kind: "redteam-posture", title: "Red team · GitHub posture · all repos" }, (ctx) => rt.scanPosture(ctx));
   if (module === "surface") {
     const domains = fleet ? rt.getScope().domains.map((d) => d.domain) : [target];
+    if (!domains.length) throw httpError(400, "no domain is in the authorized scope, so there is nothing to scan");
     for (const d of domains) if (!rt.getScope().domains.some((x) => x.domain === d)) throw httpError(403, `${d} is not in the authorized scope`);
     return startJob({ kind: "redteam-surface", title: `Red team · external surface · ${fleet ? `${domains.length} domains` : target}`, target }, async (ctx) => {
       let n = 0;
@@ -366,12 +396,58 @@ route("POST", "/api/search", async (_, b) => {
   }
 });
 
-route("GET", "/api/audit", async () => readAudit(500));
+route("GET", "/api/audit", async () => consoleAudit(500));
 route("GET", "/api/settings", async () => settingsView());
 route("POST", "/api/settings", async (_, b) => updateGeoRouting(b.geoRouting));
 
+/** Everything behind the sign-in. */
+async function signedIn(req, res, url, cid) {
+  if (url.pathname === "/api/conjure/download") {
+    const dir = conjuredDir(url.searchParams.get("dir"));
+    if (!dir || !fs.existsSync(dir)) return res.writeHead(404).end();
+    const zip = await zipDeliverable(dir);
+    audit("conjure.download", { dir: path.basename(dir) });
+    // zipDeliverable() returns { name, buffer, files }; the wire wants the bytes.
+    return res.writeHead(200, { "content-type": "application/zip", "content-disposition": `attachment; filename="${path.basename(dir)}.zip"`, ...SEC_HEADERS }).end(zip.buffer);
+  }
+
+  if (url.pathname.startsWith("/api/")) {
+    // CSRF: state-changing calls must carry the custom header (cookies are SameSite=Strict too).
+    if (req.method !== "GET" && req.headers["x-1mind"] !== "1") return json(res, 403, { error: "missing x-1mind header" });
+    if (url.pathname === "/api/scalvs" || url.pathname === "/api/predict" || url.pathname.startsWith("/api/predict/")) {
+      const handled = await assist(await toWebRequest(req), cid);
+      if (handled) {
+        audit(url.pathname === "/api/scalvs" ? "scalvs.ask" : "conjure.predict", { method: req.method, status: handled.status });
+        return void (await sendWebResponse(res, handled));
+      }
+    }
+    for (const r of routes) {
+      if (r.method !== req.method) continue;
+      const m = url.pathname.match(r.re);
+      if (!m) continue;
+      const b = req.method === "GET" ? {} : await readJson(req);
+      const out = await r.fn(m.groups || {}, b, req);
+      if (out && out.controller) {
+        const { controller, log, ...j } = out;
+        return json(res, 202, j);
+      }
+      return json(res, 200, out);
+    }
+    return json(res, 404, { error: "no route" });
+  }
+  if (req.method === "GET") return serveStatic(res, url.pathname);
+  res.writeHead(405).end();
+}
+
 const server = http.createServer(async (req, res) => {
-  const url = new URL(req.url, "http://localhost");
+  let url;
+  try {
+    // Some request targets ("//", "//[") are not parseable. This runs before sign-in, so it
+    // must answer 400: a throw here is an unhandled rejection that takes the process down.
+    url = new URL(req.url, "http://localhost");
+  } catch {
+    return res.writeHead(400).end();
+  }
   try {
     if (url.pathname === "/login") {
       if (req.method !== "GET") return res.writeHead(405).end();
@@ -400,45 +476,12 @@ const server = http.createServer(async (req, res) => {
     }
     if (url.pathname === "/logout") return res.writeHead(303, { location: "/login", "set-cookie": `${COOKIE}=; Path=/; Max-Age=0` }).end();
     if (url.pathname === "/app.css") return serveStatic(res, "/app.css");
-    if (!authed(req)) {
+    const cid = sessionCid(req);
+    if (!cid) {
       if (url.pathname.startsWith("/api/")) return json(res, 401, { error: "unauthenticated" });
       return res.writeHead(303, { location: "/login" }).end();
     }
-
-    if (url.pathname === "/api/conjure/download") {
-      const dir = conjuredDir(url.searchParams.get("dir"));
-      if (!dir || !fs.existsSync(dir)) return res.writeHead(404).end();
-      const zip = await zipDeliverable(dir);
-      audit("conjure.download", { dir: path.basename(dir) });
-      return res.writeHead(200, { "content-type": "application/zip", "content-disposition": `attachment; filename="${path.basename(dir)}.zip"` }).end(zip);
-    }
-
-    if (url.pathname.startsWith("/api/")) {
-      // CSRF: state-changing calls must carry the custom header (cookies are SameSite=Strict too).
-      if (req.method !== "GET" && req.headers["x-1mind"] !== "1") return json(res, 403, { error: "missing x-1mind header" });
-      if (url.pathname === "/api/scalvs" || url.pathname === "/api/predict" || url.pathname.startsWith("/api/predict/")) {
-        const handled = await assist(await toWebRequest(req), sessionCid(req));
-        if (handled) {
-          audit(url.pathname === "/api/scalvs" ? "scalvs.ask" : "conjure.predict", { method: req.method, status: handled.status });
-          return void (await sendWebResponse(res, handled));
-        }
-      }
-      for (const r of routes) {
-        if (r.method !== req.method) continue;
-        const m = url.pathname.match(r.re);
-        if (!m) continue;
-        const b = req.method === "GET" ? {} : await readJson(req);
-        const out = await r.fn(m.groups || {}, b, req);
-        if (out && out.controller) {
-          const { controller, log, ...j } = out;
-          return json(res, 202, j);
-        }
-        return json(res, 200, out);
-      }
-      return json(res, 404, { error: "no route" });
-    }
-    if (req.method === "GET") return serveStatic(res, url.pathname);
-    res.writeHead(405).end();
+    await actingAs(cid, () => signedIn(req, res, url, cid));
   } catch (e) {
     const status = e.status || 500;
     if (status === 500) console.error(e);
@@ -449,18 +492,27 @@ const server = http.createServer(async (req, res) => {
 // Conjured deliverables are served from a separate origin so generated code can't call the 1MIND API.
 const preview = http.createServer(async (req, res) => {
   if (req.method !== "GET") return res.writeHead(405).end();
+  let url;
   let rel;
   try {
-    rel = decodeURIComponent(new URL(req.url, "http://localhost").pathname.slice(1));
+    url = new URL(req.url, "http://localhost");
+    rel = decodeURIComponent(url.pathname.slice(1));
   } catch {
     return res.writeHead(400).end();
   }
   let f = path.resolve(CONJURED_DIR, rel);
   if (!f.startsWith(CONJURED_DIR + path.sep)) return res.writeHead(403).end();
+  // The run transcript is an internal log (it stays out of the zip too) and this origin has no
+  // sign-in. Compare the way NTFS opens names: any case, trailing dots and spaces ignored.
+  if (path.basename(f).toLowerCase().replace(/[. ]+$/, "") === "transcript.jsonl" || rel.includes(":")) return res.writeHead(404).end("not found");
   try {
-    if ((await fsp.stat(f)).isDirectory()) f = path.join(f, "index.html");
+    if ((await fsp.stat(f)).isDirectory()) {
+      // Without the slash the page's relative links would resolve one level up.
+      if (!url.pathname.endsWith("/")) return res.writeHead(301, { location: `/${url.pathname.replace(/^\/+/, "")}/${url.search}` }).end();
+      f = path.join(f, "index.html");
+    }
     const data = await fsp.readFile(f);
-    res.writeHead(200, { "content-type": MIME[path.extname(f)] || "text/plain; charset=utf-8", "cache-control": "no-store" }).end(data);
+    res.writeHead(200, { "content-type": MIME[path.extname(f).toLowerCase()] || "text/plain; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" }).end(data);
   } catch {
     res.writeHead(404).end("not found");
   }
@@ -468,6 +520,18 @@ const preview = http.createServer(async (req, res) => {
 
 const geoCli = applyGeoCli();
 const geoAtBoot = settingsView();
+
+// A listen failure must be a clear message, not an uncaught 'error' event that kills
+// the process with a raw stack (double start, stale instance, port squatted by accident).
+server.on("error", (e) => {
+  console.error(`1MIND cannot listen on 127.0.0.1:${PORT}: ${e.message}${e.code === "EADDRINUSE" ? " (is another 1MIND already running?)" : ""}`);
+  process.exit(1);
+});
+// The preview origin serves conjured deliverables only: if its port is taken, keep the
+// console up (degraded) rather than taking down the whole platform.
+preview.on("error", (e) => {
+  console.error(`preview server cannot listen on 127.0.0.1:${PREVIEW_PORT}: ${e.message}; /api/conjure downloads still work, previews are unavailable`);
+});
 
 server.listen(PORT, "127.0.0.1", () => {
   preview.listen(PREVIEW_PORT, "127.0.0.1");

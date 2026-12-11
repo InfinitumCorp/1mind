@@ -1,6 +1,8 @@
 // Verifier: deterministic checks run against the conjured workspace.
 // Failures are fed back to the model so it can repair its own output.
 import { spawn } from "node:child_process";
+import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 
 function nodeCheck(file, root) {
@@ -37,8 +39,13 @@ function checkHtml(src) {
 
 const EXTERNAL = /^(?:[a-z][a-z0-9+.-]*:|\/\/|#|$)/i; // http:, data:, mailto:, //cdn, #anchor, empty
 
-/** Local references in an HTML file: src/href attributes plus url(...) in inline styles. */
-function htmlRefs(src) {
+/** The document without HTML comments. A "<!--" inside a script is script text, not a comment. */
+const stripComments = (src) => src.replace(/(<script\b[^>]*>[\s\S]*?<\/script>)|<!--[\s\S]*?-->/gi, (_, script) => script ?? "");
+
+/** Local references in an HTML file: src/href attributes of real markup. */
+function htmlRefs(html) {
+  // Script bodies build markup from strings ('<a href="/item/' + id); those are not file links.
+  const src = stripComments(html).replace(/(<script\b[^>]*>)[\s\S]*?(<\/script>)/gi, "$1$2");
   const refs = [];
   const attr = /<(?:script|link|img|a|source|iframe|audio|video|track|embed|use|image)\b[^>]*?\s(?:src|href|xlink:href)\s*=\s*(["'])(.*?)\1/gi;
   let m;
@@ -59,8 +66,9 @@ function jsRefs(src) {
 function cssRefs(src) {
   const refs = [];
   const re = /url\(\s*(["']?)([^"')]+)\1\s*\)/gi;
+  const live = src.replace(/\/\*[\s\S]*?\*\//g, ""); // a url() that is commented out loads nothing
   let m;
-  while ((m = re.exec(src))) refs.push(m[2].trim());
+  while ((m = re.exec(live))) refs.push(m[2].trim());
   return refs;
 }
 
@@ -103,17 +111,74 @@ function checkCss(src) {
   return problems;
 }
 
+/** The value of attribute `name` in a tag's attribute text, or null. "data-src" is not "src". */
+function attribute(attrs, name) {
+  const m = attrs.match(new RegExp(`(?:^|\\s|["'/])${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]*))`, "i"));
+  return m ? (m[1] ?? m[2] ?? m[3]) : null;
+}
+
 function extractInlineScripts(src) {
   const scripts = [];
   const re = /<script\b([^>]*)>([\s\S]*?)<\/script>/gi;
+  const markup = stripComments(src);
   let m;
-  while ((m = re.exec(src))) {
+  while ((m = re.exec(markup))) {
     const attrs = m[1];
-    if (/\bsrc\s*=/.test(attrs)) continue;
-    if (/type\s*=\s*["'](?!module|text\/javascript)/i.test(attrs)) continue;
-    scripts.push({ module: /type\s*=\s*["']module/i.test(attrs), code: m[2] });
+    if (attribute(attrs, "src") !== null) continue;
+    // Quotes are optional in HTML. Anything but JavaScript (JSON, import maps, templates) is data.
+    const type = (attribute(attrs, "type") ?? "").trim().toLowerCase();
+    if (type && !["module", "text/javascript", "application/javascript"].includes(type)) continue;
+    scripts.push({ module: type === "module", code: m[2] });
   }
   return scripts;
+}
+
+/**
+ * Syntax-checks one inline script. The temp file lives outside the workspace, so it never counts
+ * against the deliverable's file cap and cannot be left behind inside it.
+ */
+async function checkScript({ code, module }, name) {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "conjure-check-"));
+  try {
+    const file = path.join(dir, `${name}.${module ? "mjs" : "cjs"}`);
+    await fs.writeFile(file, code, "utf8");
+    return await nodeCheck(file, dir);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+}
+
+/** "module", "commonjs" or null: what the deliverable's nearest package.json says `file` is. */
+async function packageType(workspace, files, file) {
+  for (let dir = path.posix.dirname(file); ; dir = path.posix.dirname(dir)) {
+    const manifest = path.posix.join(dir, "package.json");
+    if (files.includes(manifest)) {
+      try {
+        return JSON.parse(await workspace.read(manifest)).type === "module" ? "module" : "commonjs";
+      } catch {
+        return null; // the JSON check reports it
+      }
+    }
+    if (dir === ".") return null;
+  }
+}
+
+/**
+ * Syntax-checks a .js file as the deliverable would run it. `node --check` on the file in place
+ * would take its module type from whatever package.json is above the workspace (1MIND's own says
+ * ES module), so a valid CommonJS script failed. With no package.json to say, either kind passes.
+ */
+async function checkJs(workspace, files, f) {
+  const code = await workspace.read(f);
+  const type = await packageType(workspace, files, f);
+  const name = path.posix.basename(f, ".js");
+  const as = (module) => checkScript({ code, module }, name);
+  if (type) return as(type === "module");
+  const looksModule = /^\s*(?:import\s*[\w{*"']|export\s)/m.test(code);
+  const first = await as(looksModule);
+  if (first.ok) return first;
+  const second = await as(!looksModule);
+  return second.ok ? second : first;
 }
 
 /**
@@ -133,7 +198,8 @@ export async function verifyWorkspace(workspace, expected = []) {
     const full = workspace.resolve(f);
     const ext = path.extname(f).toLowerCase();
     if (ext === ".js" || ext === ".mjs" || ext === ".cjs") {
-      const r = await nodeCheck(full, workspace.root);
+      // .mjs and .cjs say what they are; .js depends on the deliverable's package.json.
+      const r = ext === ".js" ? await checkJs(workspace, files, f) : await nodeCheck(full, workspace.root);
       results.push({ file: f, check: "js-syntax", ...r });
       const missing = missingRefs(f, jsRefs(await workspace.read(f)), files);
       if (missing.length) results.push({ file: f, check: "imports", ok: false, detail: `imports missing files: ${missing.join(", ")}` });
@@ -168,17 +234,11 @@ export async function verifyWorkspace(workspace, expected = []) {
       results.push({ file: f, check: "links", ok: missing.length === 0, detail: missing.length ? `points to missing files: ${missing.join(", ")}` : "" });
       const scripts = extractInlineScripts(src);
       for (let i = 0; i < scripts.length; i++) {
-        const tmp = `.conjure-check/${path.basename(f)}.${i}.${scripts[i].module ? "mjs" : "js"}`;
-        await workspace.write(tmp, scripts[i].code);
-        const r = await nodeCheck(workspace.resolve(tmp), workspace.root);
+        const r = await checkScript(scripts[i], `${path.basename(f)}.${i}`);
         results.push({ file: `${f}#script${i + 1}`, check: "js-syntax", ...r });
       }
     }
   }
-
-  // Clean up temp check files.
-  const { rm } = await import("node:fs/promises");
-  await rm(path.join(workspace.root, ".conjure-check"), { recursive: true, force: true });
 
   return { ok: results.every((r) => r.ok), results };
 }

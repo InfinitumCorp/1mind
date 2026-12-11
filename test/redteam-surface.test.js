@@ -1,0 +1,78 @@
+// An external-surface scan of a host that does not answer must not clear what an earlier scan saw.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { addDomain, scanSurface, getFindings, triage, head } from "../src/lib/redteam.js";
+
+const domain = "surface-test.example.com";
+addDomain(domain, { operator: "test", attestation: true });
+const mine = () => getFindings().filter((f) => f.target === domain);
+const titles = () => mine().map((f) => f.title).sort();
+const log = () => {};
+const run = (net) => scanSurface(domain, { log, signal: new AbortController().signal }, net);
+
+const page = (status, body = "", headers = {}) => ({ status, body, headers: new Headers(headers) });
+/** A host with a leaked .env, no security headers and no mail records. */
+const leaking = {
+  resolve: async (fn) => (fn === "resolve4" ? ["192.0.2.1"] : []),
+  certInfo: async () => ({ authorized: true, protocol: "TLSv1.3", validTo: new Date(Date.now() + 5 * 86400000).toUTCString() }),
+  get: async (url) => {
+    if (url.startsWith("http://")) return page(200);
+    if (url.endsWith("/.env")) return page(200, "DATABASE_URL=x\n");
+    return page(url.endsWith(`${domain}/`) ? 200 : 404);
+  },
+  pause: async () => {},
+};
+const fail = (code) => async () => {
+  throw Object.assign(new Error(code), { code });
+};
+const unreachable = { resolve: fail("ETIMEOUT"), certInfo: async () => ({ error: "timeout" }), get: fail("fetch failed"), pause: async () => {} };
+
+test("a scan of an unreachable host keeps earlier findings and their triage", async () => {
+  await run(leaking);
+  const before = titles();
+  assert.ok(before.includes("Environment file exposed"));
+  assert.ok(before.includes("HSTS missing"));
+  assert.ok(before.includes("No SPF record"));
+  const env = mine().find((f) => f.title === "Environment file exposed");
+  triage(env.id, "accepted");
+
+  await run(unreachable);
+  for (const t of before) assert.ok(titles().includes(t), `lost: ${t}`);
+  assert.ok(titles().includes("TLS handshake failed"));
+  assert.ok(titles().includes("HTTPS request failed"));
+  assert.equal(mine().find((f) => f.id === env.id).status, "accepted");
+  assert.equal(new Set(mine().map((f) => f.id)).size, mine().length, "no duplicates");
+});
+
+test("a host answering 503 to everything does not read as fixed", async () => {
+  await run({ ...leaking, get: async () => page(503) });
+  assert.ok(titles().includes("Environment file exposed"));
+});
+
+test("once the host answers, fixed findings and the outage findings go away", async () => {
+  const headers = {
+    "strict-transport-security": "max-age=1",
+    "content-security-policy": "default-src 'self'; frame-ancestors 'none'",
+    "x-content-type-options": "nosniff",
+    "referrer-policy": "no-referrer",
+    "permissions-policy": "()",
+  };
+  await run({
+    resolve: async (fn, name) => (fn === "resolveTxt" ? [[name.startsWith("_dmarc") ? "v=DMARC1; p=reject" : "v=spf1 -all"]] : fn === "resolveCaa" ? [{}] : ["192.0.2.1"]),
+    certInfo: async () => ({ authorized: true, protocol: "TLSv1.3", validTo: new Date(Date.now() + 90 * 86400000).toUTCString() }),
+    get: async (url) => {
+      if (url.startsWith("http://")) return page(301, "", { location: `https://${domain}/` });
+      if (url.endsWith("security.txt")) return page(200, "Contact: mailto:security@example.com");
+      return url.endsWith(`${domain}/`) ? page(200, "", headers) : page(404);
+    },
+    pause: async () => {},
+  });
+  assert.deepEqual(titles(), []);
+});
+
+test("only the start of a response body is read", async () => {
+  let pulls = 0;
+  const endless = new ReadableStream({ pull: (c) => (pulls++, c.enqueue(new Uint8Array(1024).fill(97))) });
+  assert.equal((await head(new Response(endless))).length, 4000);
+  assert.ok(pulls < 20, `read ${pulls} chunks`);
+});
