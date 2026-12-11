@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createGoogleAI, rankModels, stripThought, ThoughtStripper, GoogleUnavailable } from "../src/lib/google-ai.js";
+import { createGoogleAI, rankModels, stripThought, ThoughtStripper, GoogleUnavailable, retryAfterMs } from "../src/lib/google-ai.js";
 import { toOpenAI, fromOpenAI, GoogleProvider } from "../src/conjure/google-provider.js";
 import { answerChat } from "../src/lib/web-search.js";
 
@@ -157,4 +157,25 @@ test("Gemma thought blocks are stripped (plain, chat and streaming)", async () =
 test("toOpenAI drops an assistant turn with neither text nor tool calls", () => {
   const o = toOpenAI({ messages: [{ role: "user", content: "go" }, { role: "assistant", content: [] }, { role: "user", content: "again" }] });
   assert.deepEqual(o.messages.map((m) => m.role), ["user", "user"]);
+});
+
+test("Retry-After as an HTTP-date cools the model until that time, not a flat minute", async () => {
+  let t = Date.parse("2026-12-12T10:00:00Z");
+  const until = new Date(t + 20 * 60_000).toUTCString();
+  assert.equal(retryAfterMs(until, t), 20 * 60_000);
+  assert.equal(retryAfterMs("30", t), 30_000);
+  assert.equal(retryAfterMs("1.5", t), 1500);
+  assert.equal(retryAfterMs(new Date(t - 1000).toUTCString(), t), 60_000); // already past
+  assert.equal(retryAfterMs("soon", t), 60_000);
+  assert.equal(retryAfterMs(null, t), 60_000);
+  assert.equal(retryAfterMs("99999", t), 3600_000); // capped at an hour
+  const fetch = async (url, init) => {
+    if (url.includes("/models")) return json(LIST);
+    const m = JSON.parse(init.body).model;
+    return m === "gemini-2.5-flash-lite" ? json({ error: { status: "RESOURCE_EXHAUSTED" } }, 429, { "retry-after": until }) : ok(`via ${m}`);
+  };
+  const ai = createGoogleAI({ env: { GEMINI_API_KEY: "k" }, fetch, now: () => t });
+  await ai.chat([{ role: "user", content: "hi" }]);
+  t += 10 * 60_000;
+  assert.deepEqual(ai.cooling(), ["gemini-2.5-flash-lite"]);
 });

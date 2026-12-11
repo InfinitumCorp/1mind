@@ -2,7 +2,7 @@
 // complete(body, { tier, signal }) -> { model, response } where response.json() is OpenAI-shaped.
 // Same rules as Google: 429/403/404/5xx/timeout cool the model and the next one is tried; when all
 // fail GoogleUnavailable is thrown so the caller falls through to the next provider. Keys never logged.
-import { GoogleUnavailable, stripThought } from "./google-ai.js";
+import { GoogleUnavailable, retryAfterMs, stripThought } from "./google-ai.js";
 import { toAnthropic, fromAnthropic } from "./llm-anthropic.js";
 
 const MAX_TRIES = 4;
@@ -47,10 +47,7 @@ export function createCustomRouter(entry, { env = process.env, fetch: fetchImpl 
     return [...new Set(list || [])].filter((m) => (cool.get(m) || 0) <= now());
   }
 
-  const retryAfter = (res) => {
-    const v = Number(res.headers?.get?.("retry-after"));
-    return Number.isFinite(v) && v > 0 ? Math.min(v, 3600) * 1000 : 60_000;
-  };
+  const retryAfter = (res) => retryAfterMs(res.headers?.get?.("retry-after"), now());
 
   async function complete(body, { tier = "smart", signal } = {}) {
     const list = await candidates(tier, signal);

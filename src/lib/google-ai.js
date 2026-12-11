@@ -12,6 +12,17 @@ const DAY = 86_400_000;
 const NO_QUOTA = /limit:\s*0|check your plan and billing/i; // free tier has no quota for this model
 const MAX_TRIES = 4;
 
+/**
+ * Cool-down in ms from a Retry-After header: delay-seconds or an HTTP-date (RFC 9110 10.2.3),
+ * capped at an hour; 60s when absent, unparsable or not in the future.
+ */
+export function retryAfterMs(value, nowMs = Date.now()) {
+  const raw = String(value ?? "").trim();
+  if (!raw) return 60_000;
+  const ms = /^\d+(\.\d+)?$/.test(raw) ? Number(raw) * 1000 : Date.parse(raw) - nowMs;
+  return Number.isFinite(ms) && ms > 0 ? Math.min(ms, 3600_000) : 60_000;
+}
+
 export class GoogleUnavailable extends Error {
   constructor(message, { geo = false } = {}) {
     super(message);
@@ -181,10 +192,7 @@ export function createGoogleAI({ env = process.env, fetch: fetchImpl = globalThi
     return list.filter((m) => (cool.get(m) || 0) <= now());
   }
 
-  function retryAfter(res) {
-    const v = Number(res.headers?.get?.("retry-after"));
-    return Number.isFinite(v) && v > 0 ? Math.min(v, 3600) * 1000 : 60_000;
-  }
+  const retryAfter = (res) => retryAfterMs(res.headers?.get?.("retry-after"), now());
 
   async function complete(body, { tier = "smart", signal } = {}) {
     if (hostUntil > now()) throw new GoogleUnavailable("Gemini API is not available from this location", { geo: true });
