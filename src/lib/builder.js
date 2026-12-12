@@ -237,8 +237,8 @@ export function buildEnv(env = process.env, platform = process.platform) {
   return { [key]: `${cur};${gitBin}` };
 }
 
-/** 1MIND's own secrets (session signing key, model and search keys). */
-const OWN_SECRETS = ["ONEMIND_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "GEMINI_API_KEY", "GOOGLE_API_KEY", "OPENCLAW_GATEWAY_TOKEN", "AI_API_KEY", "OMNIROUTE_API_KEY", "CONJURE_PRODUCT_KEY", "BRAVE_SEARCH_API_KEY", "YANDEX_SEARCH_API_KEY"];
+/** 1MIND's own secrets (session signing key, data-at-rest master key, model and search keys). */
+const OWN_SECRETS = ["ONEMIND_TOKEN", "INF512_MASTER_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "GEMINI_API_KEY", "GOOGLE_API_KEY", "OPENCLAW_GATEWAY_TOKEN", "AI_API_KEY", "OMNIROUTE_API_KEY", "CONJURE_PRODUCT_KEY", "BRAVE_SEARCH_API_KEY", "YANDEX_SEARCH_API_KEY"];
 
 /**
  * Env overrides that remove 1MIND's secrets from a child process. A build runs the repo's own

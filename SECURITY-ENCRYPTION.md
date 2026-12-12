@@ -33,6 +33,9 @@ so a record's name or an audit line's timestamp is bound into its authentication
   ```
 
 - Never commit it. `.env` is git-ignored.
+- Pipeline builds, the OpenClaw install and the managed OpenClaw gateway do not get it in their
+  environment. They still run as the 1MIND user, so this does not stop hostile code from reading
+  `.env` itself; only build repositories you trust.
 - Rotation: there is no automatic re-wrap. Sealed data under the old key becomes unreadable
   when the env var changes — stores quarantined as `.corrupt-*` by `load()` and audit lines
   skipped. To rotate deliberately: unset the old switch, let/put each store back to plaintext

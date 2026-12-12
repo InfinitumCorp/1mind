@@ -144,7 +144,8 @@ export const gatewayLogs = (n = 200) => proc.lines.slice(-n);
  */
 export function childEnv(env, extra) {
   const out = { ...env, ...extra };
-  for (const k of Object.keys(out)) if (k.toUpperCase() === "ONEMIND_TOKEN") delete out[k];
+  // The gateway needs model keys, never the cookie-signing secret or the data-at-rest master key.
+  for (const k of Object.keys(out)) if (["ONEMIND_TOKEN", "INF512_MASTER_KEY"].includes(k.toUpperCase())) delete out[k];
   return out;
 }
 
