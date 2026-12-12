@@ -18,15 +18,50 @@ export function addUsage(total, u) {
   return total;
 }
 
-/** Returns an estimated cost in USD, or null when the model has no known price. */
-export function estimateCost(model, usage) {
+function rawCost(model, usage) {
   const p = PRICES[model];
   if (!p) return null;
-  const usd =
-    (usage.input_tokens * p.input +
-      usage.output_tokens * p.output +
-      usage.cache_read_input_tokens * p.cacheRead +
-      usage.cache_creation_input_tokens * p.input * 1.25) /
-    1e6;
-  return Math.round(usd * 10000) / 10000;
+  return (
+    ((Number(usage.input_tokens) || 0) * p.input +
+      (Number(usage.output_tokens) || 0) * p.output +
+      (Number(usage.cache_read_input_tokens) || 0) * p.cacheRead +
+      (Number(usage.cache_creation_input_tokens) || 0) * p.input * 1.25) /
+    1e6
+  );
+}
+
+const round = (usd) => Math.round(usd * 10000) / 10000;
+
+/** Returns an estimated cost in USD, or null when the model has no known price. */
+export function estimateCost(model, usage) {
+  const usd = rawCost(model, usage);
+  return usd === null ? null : round(usd);
+}
+
+/**
+ * Usage and cost for a run whose turns may come from different models (provider failover,
+ * server-side refusal fallback). Each turn is priced at the model that answered it.
+ */
+export class CostTally {
+  constructor() {
+    this.usage = emptyUsage();
+    this.usd = 0;
+    this.priced = false;
+  }
+
+  add(model, u) {
+    if (!u) return this;
+    addUsage(this.usage, u);
+    const usd = rawCost(model, u);
+    if (usd !== null) {
+      this.usd += usd;
+      this.priced = true;
+    }
+    return this;
+  }
+
+  /** USD for the turns with a known price; null when no turn had one (mock, free tier, custom LLM). */
+  get costUsd() {
+    return this.priced ? round(this.usd) : null;
+  }
 }

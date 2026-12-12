@@ -65,7 +65,7 @@ export class GoogleProvider {
     this.model = model;
     const j = await response.json().catch(() => null);
     if (!j?.choices?.length) throw new GoogleUnavailable("Google AI returned no choices");
-    const msg = fromOpenAI(j);
+    const msg = { ...fromOpenAI(j), model };
     const text = msg.content.filter((b) => b.type === "text").map((b) => b.text).join("");
     if (text) onText?.(text, phase);
     return msg;

@@ -292,3 +292,29 @@ test("verifier checks package.json entry points", async () => {
   assert.match(entry.detail, /gone\.js/);
   assert.doesNotMatch(entry.detail, /index\.js|tool\.js/);
 });
+
+test("cost prices each turn at the model that answered it, across failover", async () => {
+  const { CostTally } = await import("../src/conjure/pricing.js");
+  const M = 1_000_000;
+  const t = new CostTally().add("gemini-flash-latest", { input_tokens: M, output_tokens: M }).add("claude-sonnet-5-5", { input_tokens: M });
+  assert.equal(t.costUsd, 2);
+  assert.equal(t.usage.input_tokens, 2 * M);
+  assert.equal(new CostTally().add("mock", { input_tokens: 5 }).costUsd, null);
+
+  // The plan turn is answered by Claude (Opus); the provider then fails over to a free model.
+  const mock = new MockProvider();
+  const provider = {
+    name: "claude",
+    model: "claude-opus-5-5",
+    async turn(args) {
+      const first = mock.calls === 0;
+      const msg = await mock.turn(args);
+      if (first) return { ...msg, model: "claude-opus-5-5", usage: { input_tokens: M, output_tokens: 0 } };
+      this.name = "google";
+      this.model = "gemini-flash-latest";
+      return { ...msg, model: "gemini-flash-latest", usage: { input_tokens: M, output_tokens: M } };
+    },
+  };
+  const r = await conjure({ intent: "a failover cost app", provider, outDir: await tmp() });
+  assert.equal(r.costUsd, 4);
+});
