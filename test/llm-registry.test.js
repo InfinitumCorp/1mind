@@ -165,3 +165,22 @@ test("a run cancelled during model discovery does not blank the model list for t
   await assert.rejects(r.chat([{ role: "user", content: "x" }], { signal: ctl.signal }), { name: "AbortError" });
   assert.equal(await r.chat([{ role: "user", content: "x" }]), "ok");
 });
+
+test("openai adapter treats a non-JSON or choiceless 200 as unavailable, cools the model and tries the next", async () => {
+  const seen = [];
+  const fetch = async (url, init) => {
+    const m = JSON.parse(init.body).model;
+    seen.push(m);
+    if (m === "portal") return new Response("<html>captive portal</html>", { headers: { "content-type": "text/html" } });
+    if (m === "empty") return json({ choices: [] });
+    return oa("real answer");
+  };
+  const r = createCustomRouter(validateEntry({ ...MISTRAL, smart: ["portal", "empty", "good"] }).entry, { env: { MISTRAL_API_KEY: "k" }, fetch });
+  const { model, response } = await r.complete({ messages: [] });
+  assert.equal(model, "good");
+  assert.equal((await response.json()).choices[0].message.content, "real answer");
+  assert.deepEqual(seen, ["portal", "empty", "good"]);
+  assert.deepEqual(r.cooling().sort(), ["empty", "portal"]);
+  const only = createCustomRouter(validateEntry({ ...MISTRAL, smart: ["portal"] }).entry, { env: { MISTRAL_API_KEY: "k" }, fetch });
+  await assert.rejects(only.chat([{ role: "user", content: "hi" }], { tier: "smart" }), (e) => e instanceof GoogleUnavailable && /unreadable reply/.test(e.message));
+});

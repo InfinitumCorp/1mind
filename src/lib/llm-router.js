@@ -71,15 +71,15 @@ export function createCustomRouter(entry, { env = process.env, fetch: fetchImpl 
         continue;
       }
       if (res.ok) {
-        if (!anthropic) return { model, response: res };
         const j = await res.json().catch(() => null);
-        if (!Array.isArray(j?.content)) {
-          // A 200 that is not a Messages reply (a proxy's HTML page) must not read as an empty answer.
+        if (anthropic ? !Array.isArray(j?.content) : !Array.isArray(j?.choices) || !j.choices.length) {
+          // A 200 that is not a chat reply (a captive portal or proxy's HTML page) must not read as an
+          // empty answer: cool the model and try the next one / next provider.
           cool.set(model, now() + 60_000);
           last = `${model}: unreadable reply`;
           continue;
         }
-        return { model, response: new Response(JSON.stringify(fromAnthropic(j)), { headers: { "content-type": "application/json" } }) };
+        return { model, response: new Response(JSON.stringify(anthropic ? fromAnthropic(j) : j), { headers: { "content-type": "application/json" } }) };
       }
       const text = await res.text().catch(() => "");
       last = `${model}: HTTP ${res.status}`;
