@@ -352,6 +352,11 @@ export function cookieAttrs(header, now = Date.now()) {
   const deleting = maxAge !== undefined ? maxAge <= 0 : expires !== undefined && expires <= now;
   return { name, secure, httpOnly, deleting };
 }
+/**
+ * A Server / X-Powered-By value that names a version ("nginx/1.25.3", "Apache/2", "PHP 8.2"),
+ * not just a product whose name has a digit in it ("AmazonS3", "Server3").
+ */
+export const versioned = (v) => /\/\s*v?\d|(?:^|[\s(])v?\d+(?:\.\d+)+/i.test(String(v || ""));
 // Common accidental exposures. Each check has a content test so a SPA's catch-all 200 is not a false positive.
 const EXPOSURES = [
   ["/.git/HEAD", "critical", "Git metadata exposed", (b) => /^ref: refs\//.test(b)],
@@ -510,7 +515,7 @@ export async function scanSurface(domain, { log, signal }, net = SURFACE) {
     if (!framingBlocked(home.headers.get("x-frame-options"), home.headers.get("content-security-policy"))) out.push({ severity: "low", title: "Clickjacking protection missing", detail: "No X-Frame-Options or CSP frame-ancestors.", location: "/" });
     for (const h of ["x-powered-by", "server"]) {
       const v = home.headers.get(h);
-      if (v && /\d/.test(v)) out.push({ severity: "info", title: `Version disclosure in ${h}`, detail: v });
+      if (versioned(v)) out.push({ severity: "info", title: `Version disclosure in ${h}`, detail: v });
     }
     for (const c of home.headers.getSetCookie?.() || []) {
       const { name, secure, httpOnly, deleting } = cookieAttrs(c);

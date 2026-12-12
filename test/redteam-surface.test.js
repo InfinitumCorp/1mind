@@ -1,7 +1,7 @@
 // An external-surface scan of a host that does not answer must not clear what an earlier scan saw.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { addDomain, scanSurface, scanSurfaces, getFindings, triage, head, envFile, hstsOn, framingBlocked, cookieAttrs } from "../src/lib/redteam.js";
+import { addDomain, scanSurface, scanSurfaces, getFindings, triage, head, envFile, hstsOn, framingBlocked, cookieAttrs, versioned } from "../src/lib/redteam.js";
 
 const domain = "surface-test.example.com";
 addDomain(domain, { operator: "test", attestation: true });
@@ -264,4 +264,9 @@ test("cookie flags are read as whole attribute names, and a cookie being deleted
   const t = getFindings().filter((x) => x.target === d).map((x) => x.title);
   assert.ok(!t.some((x) => /'old'|'gone'/.test(x)), t.join(", "));
   assert.ok(t.includes("Cookie 'fake' lacks Secure"));
+});
+
+test("version disclosure needs a version, not just a digit in the product name", () => {
+  for (const v of ["nginx/1.25.3", "Apache/2", "Microsoft-IIS/10.0", "PHP/8.2.1", "PHP 8.2", "Express v4.18.2"]) assert.ok(versioned(v), v);
+  for (const v of ["AmazonS3", "cloudflare", "Server3", "", undefined]) assert.ok(!versioned(v), String(v));
 });
