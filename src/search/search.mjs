@@ -326,6 +326,27 @@ const ROBOTS_TTL = 24 * 60 * 60 * 1000;
 const ROBOTS_RETRY_TTL = 10 * 60 * 1000;
 
 /**
+ * The character set to decode a page with, the way browsers pick it: a byte-order mark, then the
+ * Content-Type charset, then (for HTML) a <meta charset> / http-equiv in the first 1024 bytes.
+ * Many Russian sites declare windows-1251 only in a <meta> tag.
+ */
+export function pageCharset(bytes, contentType = "") {
+  if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) return "utf-8";
+  if (bytes[0] === 0xfe && bytes[1] === 0xff) return "utf-16be";
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) return "utf-16le";
+  const header = (/charset\s*=\s*["']?([\w.:-]+)/i.exec(contentType) || [])[1];
+  if (header) return header;
+  if (/text\/plain/i.test(contentType)) return "utf-8";
+  const head = String.fromCharCode(...bytes.subarray(0, 1024));
+  for (const tag of head.match(/<meta\b[^>]*>/gi) || []) {
+    const m = /charset\s*=\s*["']?\s*([\w.:-]+)/i.exec(tag);
+    // A page saved as UTF-16 can't declare that in ASCII bytes; browsers read it as UTF-8.
+    if (m) return /^utf-16/i.test(m[1]) ? "utf-8" : m[1];
+  }
+  return "utf-8";
+}
+
+/**
  * Fetches one page for a search: public URLs only (every redirect re-checked), robots.txt
  * respected, HTML or plain text, size and time capped. Returns null when the page can't be used.
  */
@@ -388,7 +409,7 @@ export function createCrawler({ fetch: fetchImpl, timeoutMs = 7_000, robots = tr
     const all = new Uint8Array(Math.min(size, MAX_PAGE_BYTES));
     let at = 0;
     for (const c of chunks) { const n = Math.min(c.length, all.length - at); all.set(c.subarray(0, n), at); at += n; if (at >= all.length) break; }
-    const charset = (/charset=([\w-]+)/i.exec(res.headers.get("content-type") || "") || [])[1] || "utf-8";
+    const charset = pageCharset(all, res.headers.get("content-type") || "");
     try { return new TextDecoder(charset).decode(all); } catch { return new TextDecoder().decode(all); }
   }
 

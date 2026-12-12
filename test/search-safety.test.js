@@ -84,3 +84,20 @@ test("an unreachable robots.txt (5xx or network error) means disallow, and is as
   clock += 11 * 60 * 1000;
   assert.equal((await crawl("https://d.example/doc"))?.title, "Doc");
 });
+
+test("a page that declares windows-1251 only in <meta charset> is decoded with it", async () => {
+  const { pageCharset } = await import("../src/search/search.mjs");
+  const cp1251 = { П: 0xcf, р: 0xf0, и: 0xe8, в: 0xe2, е: 0xe5, т: 0xf2 };
+  const bytes = (s) => Uint8Array.from([...s], (c) => cp1251[c] ?? c.charCodeAt(0));
+  const html = bytes('<html><head><meta charset="windows-1251"><title>Привет</title></head><body><p>Привет</p></body></html>');
+  const fetch = async (url) => {
+    if (url.endsWith("/robots.txt")) return new Response("", { status: 404 });
+    return new Response(html, { headers: { "content-type": "text/html" } });
+  };
+  const page = await createCrawler({ fetch })("https://ru.example/news");
+  assert.equal(page?.title, "Привет");
+  // The header wins over <meta>; a BOM wins over both.
+  assert.equal(pageCharset(html, "text/html; charset=utf-8"), "utf-8");
+  assert.equal(pageCharset(Uint8Array.from([0xef, 0xbb, 0xbf, ...html]), "text/html; charset=windows-1251"), "utf-8");
+  assert.equal(pageCharset(bytes('<meta http-equiv="Content-Type" content="text/html; charset=koi8-r">'), "text/html"), "koi8-r");
+});
