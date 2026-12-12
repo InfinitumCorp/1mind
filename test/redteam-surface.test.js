@@ -196,3 +196,15 @@ test("HSTS with max-age=0 or no max-age counts as missing", async () => {
   assert.ok(f);
   assert.match(f.detail, /max-age/);
 });
+
+test("a Content-Security-Policy-Report-Only header alone is reported as CSP missing", async () => {
+  const d = "csp-report-only-test.example.com";
+  addDomain(d, { operator: "test", attestation: true });
+  await scanSurface(d, { log, signal: new AbortController().signal }, {
+    ...leaking,
+    get: async (url) => (url.endsWith(`${d}/`) ? page(200, "", { "content-security-policy-report-only": "default-src 'self'" }) : page(404)),
+  });
+  const f = getFindings().find((x) => x.target === d && x.title === "Content-Security-Policy missing");
+  assert.ok(f);
+  assert.match(f.detail, /Report-Only/);
+});

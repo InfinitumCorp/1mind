@@ -453,8 +453,11 @@ export async function scanSurface(domain, { log, signal }, net = SURFACE) {
     // An error page has its own headers: report what it sends, but don't call earlier findings fixed.
     if (noAnswer(home.status)) keep(fromHome);
     for (const [h, sev, title] of SECURITY_HEADERS) {
-      if (h === "content-security-policy" && home.headers.get("content-security-policy-report-only")) continue;
-      if (!home.headers.get(h)) out.push({ severity: sev, title, location: "/" });
+      if (!home.headers.get(h)) {
+        // Report-Only reports violations but blocks nothing, so it is not a policy in force.
+        const reportOnly = h === "content-security-policy" && home.headers.get("content-security-policy-report-only");
+        out.push({ severity: sev, title, location: "/", ...(reportOnly ? { detail: "Only Content-Security-Policy-Report-Only is set; it reports violations but enforces nothing." } : {}) });
+      }
       else if (h === "strict-transport-security" && !hstsOn(home.headers.get(h))) {
         out.push({ severity: sev, title, location: "/", detail: "max-age is 0 or missing, which turns HSTS off." });
       }
