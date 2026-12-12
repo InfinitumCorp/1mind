@@ -1,7 +1,7 @@
 // An external-surface scan of a host that does not answer must not clear what an earlier scan saw.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { addDomain, scanSurface, scanSurfaces, getFindings, triage, head, envFile, hstsOn, framingBlocked } from "../src/lib/redteam.js";
+import { addDomain, scanSurface, scanSurfaces, getFindings, triage, head, envFile, hstsOn, framingBlocked, cookieAttrs } from "../src/lib/redteam.js";
 
 const domain = "surface-test.example.com";
 addDomain(domain, { operator: "test", attestation: true });
@@ -237,4 +237,31 @@ test("X-Content-Type-Options with a value other than nosniff counts as missing",
   assert.ok(has());
   await scan("NoSniff");
   assert.ok(!has());
+});
+
+test("cookie flags are read as whole attribute names, and a cookie being deleted is not reported", async () => {
+  const now = Date.parse("2026-12-12T00:00:00Z");
+  assert.deepEqual(cookieAttrs("sid=1; Path=/; Secure; HttpOnly", now), { name: "sid", secure: true, httpOnly: true, deleting: false });
+  const lookalike = cookieAttrs("sid=1; SecureX=1; HttpOnlyish; Path=/secure", now);
+  assert.equal(lookalike.secure, false);
+  assert.equal(lookalike.httpOnly, false);
+  assert.equal(cookieAttrs("sid=; Max-Age=0", now).deleting, true);
+  assert.equal(cookieAttrs("sid=; Expires=Thu, 01 Jan 1970 00:00:00 GMT", now).deleting, true);
+  // Max-Age wins over Expires (RFC 6265 5.3 step 3).
+  assert.equal(cookieAttrs("sid=1; Max-Age=60; Expires=Thu, 01 Jan 1970 00:00:00 GMT", now).deleting, false);
+
+  const d = "cookie-test.example.com";
+  addDomain(d, { operator: "test", attestation: true });
+  const headers = new Headers([
+    ["set-cookie", "old=; Path=/; Max-Age=0"],
+    ["set-cookie", "gone=; Expires=Thu, 01 Jan 1970 00:00:00 GMT"],
+    ["set-cookie", "fake=1; SecureX=1; Path=/"],
+  ]);
+  await scanSurface(d, { log, signal: new AbortController().signal }, {
+    ...leaking,
+    get: async (url) => (url.endsWith(`${d}/`) ? { status: 200, body: "", headers } : page(404)),
+  });
+  const t = getFindings().filter((x) => x.target === d).map((x) => x.title);
+  assert.ok(!t.some((x) => /'old'|'gone'/.test(x)), t.join(", "));
+  assert.ok(t.includes("Cookie 'fake' lacks Secure"));
 });

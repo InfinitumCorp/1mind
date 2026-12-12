@@ -323,6 +323,35 @@ export const framingBlocked = (xfo, csp) => {
     .map((d) => d.trim().split(/\s+/))
     .some(([name, ...src]) => /^frame-ancestors$/i.test(name) && !src.includes("*"));
 };
+/**
+ * Reads a Set-Cookie header the way RFC 6265 5.2 does: attribute names are matched whole and
+ * case-insensitively ("; SecureX" or a value containing "secure" is not Secure). A cookie the
+ * server is deleting (Max-Age <= 0, or Expires in the past with no Max-Age) is never stored,
+ * so its flags don't matter.
+ */
+export function cookieAttrs(header, now = Date.now()) {
+  const [pair, ...attrs] = String(header || "").split(";");
+  const eq = pair.indexOf("=");
+  const name = (eq < 0 ? pair : pair.slice(0, eq)).trim();
+  let secure = false;
+  let httpOnly = false;
+  let maxAge;
+  let expires;
+  for (const a of attrs) {
+    const i = a.indexOf("=");
+    const key = (i < 0 ? a : a.slice(0, i)).trim().toLowerCase();
+    const val = i < 0 ? "" : a.slice(i + 1).trim();
+    if (key === "secure") secure = true;
+    else if (key === "httponly") httpOnly = true;
+    else if (key === "max-age" && /^-?\d+$/.test(val)) maxAge = Number(val);
+    else if (key === "expires") {
+      const t = Date.parse(val);
+      if (!Number.isNaN(t)) expires = t;
+    }
+  }
+  const deleting = maxAge !== undefined ? maxAge <= 0 : expires !== undefined && expires <= now;
+  return { name, secure, httpOnly, deleting };
+}
 // Common accidental exposures. Each check has a content test so a SPA's catch-all 200 is not a false positive.
 const EXPOSURES = [
   ["/.git/HEAD", "critical", "Git metadata exposed", (b) => /^ref: refs\//.test(b)],
@@ -483,11 +512,11 @@ export async function scanSurface(domain, { log, signal }, net = SURFACE) {
       const v = home.headers.get(h);
       if (v && /\d/.test(v)) out.push({ severity: "info", title: `Version disclosure in ${h}`, detail: v });
     }
-    const cookies = home.headers.getSetCookie?.() || [];
-    for (const c of cookies) {
-      const name = c.split("=")[0];
-      if (!/;\s*secure/i.test(c)) out.push({ severity: "low", title: `Cookie '${name}' lacks Secure`, location: "/" });
-      if (!/;\s*httponly/i.test(c)) out.push({ severity: "info", title: `Cookie '${name}' lacks HttpOnly`, location: "/" });
+    for (const c of home.headers.getSetCookie?.() || []) {
+      const { name, secure, httpOnly, deleting } = cookieAttrs(c);
+      if (deleting) continue;
+      if (!secure) out.push({ severity: "low", title: `Cookie '${name}' lacks Secure`, location: "/" });
+      if (!httpOnly) out.push({ severity: "info", title: `Cookie '${name}' lacks HttpOnly`, location: "/" });
     }
   } catch (e) {
     out.push({ severity: "high", title: "HTTPS request failed", detail: e.message });
