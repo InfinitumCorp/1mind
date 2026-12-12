@@ -290,6 +290,7 @@ export async function scanPosture({ log, signal }, gh = GITHUB) {
 
 /* ---------- module: external surface (in-scope domains only) ---------- */
 
+// CSP directive names are case-insensitive (CSP3 2.2), hence /frame-ancestors/i below.
 const SECURITY_HEADERS = [
   ["strict-transport-security", "medium", "HSTS missing"],
   ["content-security-policy", "medium", "Content-Security-Policy missing"],
@@ -297,12 +298,17 @@ const SECURITY_HEADERS = [
   ["referrer-policy", "low", "Referrer-Policy missing"],
   ["permissions-policy", "info", "Permissions-Policy missing"],
 ];
+/**
+ * Looks like a dotenv file: a "KEY=value" line, also in the forms dotenv and shells accept
+ * ("export KEY=value", "KEY = value", lower-case or dotted keys). An HTML page is not one.
+ */
+export const envFile = (b) => /^[ \t]*(?:export[ \t]+)?[A-Za-z_][\w.-]*[ \t]*=/m.test(b) && !/<html|<!doctype/i.test(b);
 // Common accidental exposures. Each check has a content test so a SPA's catch-all 200 is not a false positive.
 const EXPOSURES = [
   ["/.git/HEAD", "critical", "Git metadata exposed", (b) => /^ref: refs\//.test(b)],
   ["/.git/config", "critical", "Git config exposed", (b) => /\[core\]/.test(b)],
-  ["/.env", "critical", "Environment file exposed", (b) => /^[A-Z0-9_]+=/m.test(b) && !/<html/i.test(b)],
-  ["/.env.production", "critical", "Production env file exposed", (b) => /^[A-Z0-9_]+=/m.test(b) && !/<html/i.test(b)],
+  ["/.env", "critical", "Environment file exposed", envFile],
+  ["/.env.production", "critical", "Production env file exposed", envFile],
   ["/.DS_Store", "low", ".DS_Store exposed", (b) => b.includes("Bud1")],
   ["/.vscode/sftp.json", "high", "Editor deploy credentials exposed", (b) => /"host"/.test(b)],
   ["/server-status", "medium", "Apache server-status exposed", (b) => /Apache Server Status/i.test(b)],
@@ -443,7 +449,7 @@ export async function scanSurface(domain, { log, signal }, net = SURFACE) {
       if (h === "content-security-policy" && home.headers.get("content-security-policy-report-only")) continue;
       if (!home.headers.get(h)) out.push({ severity: sev, title, location: "/" });
     }
-    if (!home.headers.get("x-frame-options") && !/frame-ancestors/.test(home.headers.get("content-security-policy") || "")) out.push({ severity: "low", title: "Clickjacking protection missing", detail: "No X-Frame-Options or CSP frame-ancestors.", location: "/" });
+    if (!home.headers.get("x-frame-options") && !/frame-ancestors/i.test(home.headers.get("content-security-policy") || "")) out.push({ severity: "low", title: "Clickjacking protection missing", detail: "No X-Frame-Options or CSP frame-ancestors.", location: "/" });
     for (const h of ["x-powered-by", "server"]) {
       const v = home.headers.get(h);
       if (v && /\d/.test(v)) out.push({ severity: "info", title: `Version disclosure in ${h}`, detail: v });

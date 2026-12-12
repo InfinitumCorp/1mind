@@ -1,7 +1,7 @@
 // An external-surface scan of a host that does not answer must not clear what an earlier scan saw.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { addDomain, scanSurface, scanSurfaces, getFindings, triage, head } from "../src/lib/redteam.js";
+import { addDomain, scanSurface, scanSurfaces, getFindings, triage, head, envFile } from "../src/lib/redteam.js";
 
 const domain = "surface-test.example.com";
 addDomain(domain, { operator: "test", attestation: true });
@@ -155,4 +155,29 @@ test("a fleet surface scan skips a domain that fails and still scans the rest", 
     }),
     /cancelled/,
   );
+});
+
+test("a leaked .env is recognised in the forms dotenv accepts, an HTML page is not", () => {
+  for (const b of ["DATABASE_URL=x\n", "export STRIPE_KEY=sk_x\n", "# comment\nexport\tAPI_KEY=1", "API_KEY = abc", "node_env=production", "  NEXT_PUBLIC.URL=x"]) {
+    assert.ok(envFile(b), JSON.stringify(b));
+  }
+  for (const b of ["", "Not Found", "<!DOCTYPE html><title>x</title>\nA=1", "<html><body>A=1</body></html>", "export default {}", "1A=2"]) {
+    assert.ok(!envFile(b), JSON.stringify(b));
+  }
+});
+
+test("an exported-style .env is reported, and an upper-case CSP Frame-Ancestors counts as clickjacking protection", async () => {
+  const d = "envexport-test.example.com";
+  addDomain(d, { operator: "test", attestation: true });
+  const got = () => getFindings().filter((f) => f.target === d).map((f) => f.title);
+  await scanSurface(d, { log, signal: new AbortController().signal }, {
+    ...leaking,
+    get: async (url) => {
+      if (url.startsWith("http://")) return page(200);
+      if (url.endsWith("/.env")) return page(200, "export DATABASE_URL=postgres://x\n");
+      return url.endsWith(`${d}/`) ? page(200, "", { "content-security-policy": "default-src 'self'; Frame-Ancestors 'none'" }) : page(404);
+    },
+  });
+  assert.ok(got().includes("Environment file exposed"));
+  assert.ok(!got().includes("Clickjacking protection missing"));
 });
