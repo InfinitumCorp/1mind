@@ -125,12 +125,13 @@ test("build processes do not inherit 1MIND's secrets", async () => {
     PATH: process.env.PATH ?? process.env.Path,
     ONEMIND_TOKEN: "s1",
     Anthropic_Api_Key: "s2",
+    INF512_MASTER_KEY: "s4",
     MY_LLM_KEY: "s3",
     NPM_TOKEN: "theirs",
     AI_PROVIDERS_JSON: JSON.stringify([{ name: "x", kind: "openai", baseUrl: "https://x.test/v1", apiKeyEnv: "MY_LLM_KEY", smart: ["m"] }]),
   };
   const off = withoutSecrets(fake);
-  assert.deepEqual(Object.keys(off).sort(), ["Anthropic_Api_Key", "MY_LLM_KEY", "ONEMIND_TOKEN"]);
+  assert.deepEqual(Object.keys(off).sort(), ["Anthropic_Api_Key", "INF512_MASTER_KEY", "MY_LLM_KEY", "ONEMIND_TOKEN"]);
   // And through exec: an undefined override really removes the variable from the child.
   process.env.ONEMIND_TOKEN = "s1";
   try {

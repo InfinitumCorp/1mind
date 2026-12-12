@@ -92,8 +92,8 @@ test("an unreachable gateway reports down instead of throwing", async () => {
   await assert.rejects(chat({ message: "hi" }, { OPENCLAW_URL: "http://127.0.0.1:9", OPENCLAW_GATEWAY_TOKEN: "t" }), /not reachable at http:\/\/127\.0\.0\.1:9/);
 });
 
-test("the gateway gets the model keys but never 1MIND's cookie-signing secret", () => {
-  const env = childEnv({ ANTHROPIC_API_KEY: "k", OneMind_Token: "s", ONEMIND_TOKEN: "s", PATH: "p" }, { OPENCLAW_GATEWAY_PORT: "1" });
+test("the gateway gets the model keys but never 1MIND's cookie-signing secret or master key", () => {
+  const env = childEnv({ ANTHROPIC_API_KEY: "k", OneMind_Token: "s", ONEMIND_TOKEN: "s", INF512_MASTER_KEY: "m", Inf512_Master_Key: "m", PATH: "p" }, { OPENCLAW_GATEWAY_PORT: "1" });
   assert.deepEqual(env, { ANTHROPIC_API_KEY: "k", PATH: "p", OPENCLAW_GATEWAY_PORT: "1" });
 });
 
