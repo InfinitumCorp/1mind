@@ -101,3 +101,10 @@ test("a page that declares windows-1251 only in <meta charset> is decoded with i
   assert.equal(pageCharset(Uint8Array.from([0xef, 0xbb, 0xbf, ...html]), "text/html; charset=windows-1251"), "utf-8");
   assert.equal(pageCharset(bytes('<meta http-equiv="Content-Type" content="text/html; charset=koi8-r">'), "text/html"), "koi8-r");
 });
+
+test("extractText keeps a meta description that contains the other kind of quote", async () => {
+  const { extractText } = await import("../src/search/search.mjs");
+  assert.equal(extractText(`<meta name="description" content="It's fast and it's free">`).description, "It's fast and it's free");
+  assert.equal(extractText(`<meta content='Say "hi" today' name='description'>`).description, 'Say "hi" today');
+  assert.equal(extractText(`<meta name="description" content="">`).description, "");
+});

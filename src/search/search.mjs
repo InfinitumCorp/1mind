@@ -143,7 +143,9 @@ export function isPublicUrl(raw) {
 export function extractText(html) {
   const src = String(html);
   const title = clean((/<title[^>]*>([\s\S]*?)<\/title>/i.exec(src) || [])[1] || "");
-  const description = clean((/<meta[^>]+name=["']description["'][^>]*content=["']([^"']*)["']/i.exec(src) || /<meta[^>]+content=["']([^"']*)["'][^>]*name=["']description["']/i.exec(src) || [])[1] || "");
+  // The quote that opens content= closes it, so "It's fast" isn't cut at the apostrophe.
+  const meta = /<meta[^>]+name=["']description["'][^>]*content=(["'])([\s\S]*?)\1/i.exec(src) || /<meta[^>]+content=(["'])([\s\S]*?)\1[^>]*name=["']description["']/i.exec(src);
+  const description = clean(meta?.[2] || "");
   let body = src
     .replace(/<!--[\s\S]*?-->/g, " ")
     .replace(/<(script|style|noscript|svg|template|iframe|canvas|form|select|button)\b[\s\S]*?<\/\1\s*>/gi, " ");
