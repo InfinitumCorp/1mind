@@ -420,6 +420,24 @@ async function get(url, signal) {
   return { status: res.status, headers: res.headers, body: await head(res) };
 }
 
+/**
+ * The absolute URL a redirect points to, if it is HTTPS on the scanned site: the domain itself, a
+ * subdomain of it (owned by whoever owns the domain), or the parent when the domain is its "www."
+ * name. Anything else (another site, a downgrade to http) is not followed.
+ */
+export function sameSiteRedirect(domain, location, base) {
+  let u;
+  try {
+    u = new URL(String(location || ""), base);
+  } catch {
+    return null;
+  }
+  if (!location || u.protocol !== "https:" || u.username || u.password) return null;
+  const host = u.hostname.toLowerCase().replace(/\.$/, "");
+  const ok = host === domain || host.endsWith(`.${domain}`) || domain === `www.${host}`;
+  return ok ? u.href : null;
+}
+
 /** A server error or a rate limit says nothing about what the page would have shown. */
 const noAnswer = (status) => status === 429 || status >= 500;
 
@@ -495,17 +513,34 @@ export async function scanSurface(domain, { log, signal }, net = SURFACE) {
   // Everything read from the home page's response headers.
   const fromHome = (f) => f.location === "/" || /^Version disclosure/.test(f.title);
   try {
-    const home = await net.get(`https://${domain}/`, signal);
-    log(`GET / -> ${home.status}`);
+    const first = await net.get(`https://${domain}/`, signal);
+    log(`GET / -> ${first.status}`);
+    // The page a browser ends up rendering: follow HTTPS redirects within the same site (an apex
+    // that 301s to www), since CSP, X-Frame-Options and the like on a redirect response do nothing.
+    const hops = [first];
+    let home = first;
+    for (let i = 0; i < 5 && home.status >= 300 && home.status < 400; i++) {
+      const next = sameSiteRedirect(domain, home.headers.get("location"), home.url || `https://${domain}/`);
+      if (!next) break;
+      try {
+        home = { ...(await net.get(next, signal)), url: next };
+      } catch (e) {
+        throw new Error(`${next}: ${e.message}`);
+      }
+      log(`GET ${next} -> ${home.status}`);
+      hops.push(home);
+    }
     // An error page has its own headers: report what it sends, but don't call earlier findings fixed.
     if (noAnswer(home.status)) keep(fromHome);
     for (const [h, sev, title] of SECURITY_HEADERS) {
-      if (!home.headers.get(h)) {
+      // HSTS protects only the host that sends it, so the scanned host's own response decides it.
+      const res = h === "strict-transport-security" ? first : home;
+      if (!res.headers.get(h)) {
         // Report-Only reports violations but blocks nothing, so it is not a policy in force.
         const reportOnly = h === "content-security-policy" && home.headers.get("content-security-policy-report-only");
         out.push({ severity: sev, title, location: "/", ...(reportOnly ? { detail: "Only Content-Security-Policy-Report-Only is set; it reports violations but enforces nothing." } : {}) });
       }
-      else if (h === "strict-transport-security" && !hstsOn(home.headers.get(h))) {
+      else if (h === "strict-transport-security" && !hstsOn(res.headers.get(h))) {
         out.push({ severity: sev, title, location: "/", detail: "max-age is 0 or missing, which turns HSTS off." });
       } else if (h === "x-content-type-options" && !/^\s*nosniff\s*(?:,|$)/i.test(home.headers.get(h))) {
         // Fetch spec: browsers act only on "nosniff" (the first value); anything else is ignored.
@@ -513,12 +548,17 @@ export async function scanSurface(domain, { log, signal }, net = SURFACE) {
       }
     }
     if (!framingBlocked(home.headers.get("x-frame-options"), home.headers.get("content-security-policy"))) out.push({ severity: "low", title: "Clickjacking protection missing", detail: "No X-Frame-Options or CSP frame-ancestors.", location: "/" });
+    // Every hop is the site's own server, and a cookie set on a redirect is stored all the same.
     for (const h of ["x-powered-by", "server"]) {
-      const v = home.headers.get(h);
-      if (versioned(v)) out.push({ severity: "info", title: `Version disclosure in ${h}`, detail: v });
+      const v = hops.map((r) => r.headers.get(h)).find(versioned);
+      if (v) out.push({ severity: "info", title: `Version disclosure in ${h}`, detail: v });
     }
-    for (const c of home.headers.getSetCookie?.() || []) {
-      const { name, secure, httpOnly, deleting } = cookieAttrs(c);
+    const cookies = new Map();
+    for (const c of hops.flatMap((r) => r.headers.getSetCookie?.() || [])) {
+      const a = cookieAttrs(c);
+      cookies.set(a.name, a); // a later hop's Set-Cookie replaces an earlier one of the same name
+    }
+    for (const { name, secure, httpOnly, deleting } of cookies.values()) {
       if (deleting) continue;
       if (!secure) out.push({ severity: "low", title: `Cookie '${name}' lacks Secure`, location: "/" });
       if (!httpOnly) out.push({ severity: "info", title: `Cookie '${name}' lacks HttpOnly`, location: "/" });

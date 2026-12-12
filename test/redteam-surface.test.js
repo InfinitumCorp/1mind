@@ -1,7 +1,7 @@
 // An external-surface scan of a host that does not answer must not clear what an earlier scan saw.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { addDomain, scanSurface, scanSurfaces, getFindings, triage, head, envFile, hstsOn, framingBlocked, cookieAttrs, versioned } from "../src/lib/redteam.js";
+import { addDomain, scanSurface, scanSurfaces, getFindings, triage, head, envFile, hstsOn, framingBlocked, cookieAttrs, versioned, sameSiteRedirect } from "../src/lib/redteam.js";
 
 const domain = "surface-test.example.com";
 addDomain(domain, { operator: "test", attestation: true });
@@ -269,4 +269,42 @@ test("cookie flags are read as whole attribute names, and a cookie being deleted
 test("version disclosure needs a version, not just a digit in the product name", () => {
   for (const v of ["nginx/1.25.3", "Apache/2", "Microsoft-IIS/10.0", "PHP/8.2.1", "PHP 8.2", "Express v4.18.2"]) assert.ok(versioned(v), v);
   for (const v of ["AmazonS3", "cloudflare", "Server3", "", undefined]) assert.ok(!versioned(v), String(v));
+});
+
+test("a home page that redirects within the site is read from the page it lands on; HSTS from the host itself", async () => {
+  const d = "apex-redirect-test.example.com";
+  assert.equal(sameSiteRedirect(d, "https://www.apex-redirect-test.example.com/", `https://${d}/`), `https://www.${d}/`);
+  assert.equal(sameSiteRedirect(d, "/home", `https://${d}/`), `https://${d}/home`);
+  assert.equal(sameSiteRedirect(`www.${d}`, `https://${d}/`, `https://www.${d}/`), `https://${d}/`);
+  for (const loc of [`http://www.${d}/`, "https://evil.example/", `https://x${d}/`, "https://example.com/", `https://u:p@www.${d}/`, "", null]) {
+    assert.equal(sameSiteRedirect(d, loc, `https://${d}/`), null, String(loc));
+  }
+
+  addDomain(d, { operator: "test", attestation: true });
+  const good = {
+    "content-security-policy": "default-src 'self'; frame-ancestors 'none'",
+    "x-content-type-options": "nosniff",
+    "referrer-policy": "no-referrer",
+    "permissions-policy": "()",
+    "strict-transport-security": "max-age=600",
+  };
+  const scan = (apexHeaders) =>
+    scanSurface(d, { log, signal: new AbortController().signal }, {
+      ...leaking,
+      get: async (url) => {
+        if (url === `https://${d}/`) return page(301, "", { location: `https://www.${d}/`, ...apexHeaders });
+        if (url === `https://www.${d}/`) return { status: 200, body: "", headers: new Headers([...Object.entries(good), ["set-cookie", "sid=1; Path=/"]]) };
+        return page(404);
+      },
+    });
+  const t = () => getFindings().filter((x) => x.target === d).map((x) => x.title);
+  await scan({ "strict-transport-security": "max-age=600" });
+  for (const x of ["Content-Security-Policy missing", "X-Content-Type-Options missing", "Referrer-Policy missing", "Permissions-Policy missing", "Clickjacking protection missing", "HSTS missing"]) {
+    assert.ok(!t().includes(x), `${x}: ${t().join(", ")}`);
+  }
+  assert.ok(t().includes("Cookie 'sid' lacks Secure"), "cookies on the final page are read");
+  // HSTS on www does not protect the apex.
+  await scan({});
+  assert.ok(t().includes("HSTS missing"));
+  assert.ok(!t().includes("Content-Security-Policy missing"));
 });
