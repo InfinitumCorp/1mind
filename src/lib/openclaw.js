@@ -12,6 +12,7 @@ import { spawn } from "node:child_process";
 import { WORKSPACE } from "../config.js";
 import { DEFAULT_MODEL } from "../conjure/providers.js";
 import { withoutSecrets } from "./builder.js";
+import { lineBuffer } from "./jobs.js";
 
 export const OPENCLAW_VERSION = "2026.11.3";
 const HOME = path.join(WORKSPACE, "openclaw");
@@ -110,7 +111,7 @@ function redact(s, token) {
 }
 
 function pushLines(text, token) {
-  for (const l of redact(text, token).split(/\r?\n/)) {
+  for (const l of redact(text, token).split(/\r\n|\r|\n/)) {
     if (!l.trim()) continue;
     proc.lines.push({ t: new Date().toISOString(), l: l.slice(0, 2000) });
   }
@@ -128,6 +129,19 @@ export function gatewayProcess() {
 }
 
 export const gatewayLogs = (n = 200) => proc.lines.slice(-n);
+
+/**
+ * Feeds one gateway output stream into the log. Pipe chunks end anywhere, so redaction and line
+ * splitting run on whole lines only: a token cut across two chunks would otherwise slip past
+ * redact() in two halves and show in /api/openclaw/logs.
+ */
+export function gatewayOutput(stream, token) {
+  const lines = lineBuffer((s) => pushLines(s, token));
+  stream.setEncoding?.("utf8");
+  stream.on("data", (d) => lines.push(String(d)));
+  stream.on("end", () => lines.flush());
+  return lines;
+}
 
 /**
  * The gateway's environment. It needs the model keys, but never 1MIND's cookie-signing secret:
@@ -156,8 +170,8 @@ export function startGateway(env = process.env) {
   });
   Object.assign(proc, { child, pid: child.pid, startedAt: new Date().toISOString(), exitedAt: null, exitCode: null });
   pushLines(`1mind: starting openclaw ${installedVersion()} gateway on ${s.url} (loopback, token auth)`, token);
-  child.stdout.on("data", (d) => pushLines(d, token));
-  child.stderr.on("data", (d) => pushLines(d, token));
+  gatewayOutput(child.stdout, token);
+  gatewayOutput(child.stderr, token);
   child.on("error", (e) => pushLines(`1mind: gateway failed to start: ${e.message}`, token));
   child.on("exit", (code, signal) => {
     pushLines(`1mind: gateway exited (${signal || code})`, token);

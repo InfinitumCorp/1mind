@@ -4,7 +4,8 @@ import http from "node:http";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { isPrivateHost, settings, gatewayConfig, health, agents, chat, childEnv, gatewayToken, OPENCLAW_VERSION } from "../src/lib/openclaw.js";
+import { PassThrough } from "node:stream";
+import { isPrivateHost, settings, gatewayConfig, health, agents, chat, childEnv, gatewayToken, gatewayOutput, gatewayLogs, OPENCLAW_VERSION } from "../src/lib/openclaw.js";
 
 test("only loopback and private gateway addresses are accepted", () => {
   for (const h of ["127.0.0.1", "localhost", "[::1]", "10.1.2.3", "172.16.0.1", "172.31.9.9", "192.168.1.93", "100.101.102.103", "box.tail1234.ts.net"]) assert.equal(isPrivateHost(h), true, h);
@@ -110,4 +111,23 @@ test("an empty gateway token file is replaced, never used as the token", (t) => 
     assert.equal(gatewayToken({}, file), next, "the replacement is saved");
   }
   assert.equal(gatewayToken({ OPENCLAW_GATEWAY_TOKEN: "from-env" }, file), "from-env");
+});
+
+test("gateway output is redacted and split on whole lines, even across pipe chunks", async () => {
+  const token = "tok_" + "x".repeat(40);
+  const out = new PassThrough();
+  gatewayOutput(out, token);
+  const before = gatewayLogs(1000).length;
+  const line = `listening with ${token} ready`;
+  const cut = line.indexOf(token) + 10;
+  out.write(line.slice(0, cut));
+  out.write(line.slice(cut) + "\r");
+  out.write("\nprog 10%\rprog 50%\r\nsecond ");
+  const euro = Buffer.from("€ line");
+  out.write(euro.subarray(0, 1));
+  out.write(euro.subarray(1));
+  out.end();
+  await new Promise((r) => out.on("end", r));
+  const got = gatewayLogs(1000).slice(before).map((e) => e.l);
+  assert.deepEqual(got, ["listening with «token» ready", "prog 10%", "prog 50%", "second € line"]);
 });
