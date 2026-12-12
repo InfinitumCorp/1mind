@@ -320,18 +320,28 @@ export function robotsAllows(rules, path) {
   return !(disallow > allow);
 }
 
+const ALLOW_ALL = { allow: [], disallow: [] };
+const DISALLOW_ALL = { allow: [], disallow: ["/"] };
+const ROBOTS_TTL = 24 * 60 * 60 * 1000;
+const ROBOTS_RETRY_TTL = 10 * 60 * 1000;
+
 /**
  * Fetches one page for a search: public URLs only (every redirect re-checked), robots.txt
  * respected, HTML or plain text, size and time capped. Returns null when the page can't be used.
  */
-export function createCrawler({ fetch: fetchImpl, timeoutMs = 7_000, robots = true, userAgent = SEARCH_USER_AGENT } = {}) {
+export function createCrawler({ fetch: fetchImpl, timeoutMs = 7_000, robots = true, userAgent = SEARCH_USER_AGENT, now = Date.now } = {}) {
   const doFetch = fetchImpl ?? globalThis.fetch;
-  const robotsCache = new Map();
+  const robotsCache = new Map(); // origin -> { rules, until }
 
   async function rulesFor(origin, signal) {
-    if (!robots) return { allow: [], disallow: [] };
-    if (robotsCache.has(origin)) return robotsCache.get(origin);
-    let rules = { allow: [], disallow: [] };
+    if (!robots) return ALLOW_ALL;
+    const hit = robotsCache.get(origin);
+    if (hit && hit.until > now()) return hit.rules;
+    // RFC 9309: a fetched (or 4xx "unavailable") robots.txt may be cached for up to 24 hours,
+    // so a long-running server picks up a site's new rules. A 5xx or network error means
+    // "unreachable": assume complete disallow (section 2.3.1.4), and ask again sooner.
+    let rules = ALLOW_ALL;
+    let ttl = ROBOTS_TTL;
     try {
       // Redirects are followed by hand (RFC 9309: at least five hops) so each target is re-checked:
       // "follow" would let a public site send this server to a loopback or metadata address.
@@ -344,13 +354,22 @@ export function createCrawler({ fetch: fetchImpl, timeoutMs = 7_000, robots = tr
           url = new URL(next, url).toString();
           continue;
         }
-        if (r.ok && /text\/plain/i.test(r.headers.get("content-type") || "text/plain")) rules = parseRobots((await readCapped(r)).slice(0, 200_000));
+        if (r.status >= 500) {
+          await r.body?.cancel?.().catch(() => {});
+          rules = DISALLOW_ALL;
+          ttl = ROBOTS_RETRY_TTL;
+        } else if (r.ok && /text\/plain/i.test(r.headers.get("content-type") || "text/plain")) rules = parseRobots((await readCapped(r)).slice(0, 200_000));
         else await r.body?.cancel?.().catch(() => {});
         break;
       }
-    } catch {}
+    } catch {
+      // The caller gave up (its own signal): don't remember anything about this site.
+      if (signal?.aborted) return DISALLOW_ALL;
+      rules = DISALLOW_ALL;
+      ttl = ROBOTS_RETRY_TTL;
+    }
     if (robotsCache.size > 500) robotsCache.clear();
-    robotsCache.set(origin, rules);
+    robotsCache.set(origin, { rules, until: now() + ttl });
     return rules;
   }
 

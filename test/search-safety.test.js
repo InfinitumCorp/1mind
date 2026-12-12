@@ -38,3 +38,49 @@ test("robots.txt redirects to a public host are still followed and obeyed", asyn
   assert.equal(await crawl("https://a.example/secret/x"), null);
   assert.equal((await crawl("https://a.example/open"))?.title, "Open");
 });
+
+test("robots.txt is cached for at most 24 hours, so a long-running server sees a site's new rules", async () => {
+  let robots = "User-agent: *\nDisallow:\n";
+  let robotsFetches = 0;
+  const fetch = async (url) => {
+    if (url === "https://c.example/robots.txt") {
+      robotsFetches++;
+      return new Response(robots, { headers: { "content-type": "text/plain" } });
+    }
+    return new Response("<title>Doc</title>", { headers: { "content-type": "text/html" } });
+  };
+  let clock = 1_000_000;
+  const crawl = createCrawler({ fetch, now: () => clock });
+  assert.equal((await crawl("https://c.example/doc"))?.title, "Doc");
+  robots = "User-agent: *\nDisallow: /\n";
+  clock += 60 * 60 * 1000; // an hour later: still the cached copy
+  assert.equal((await crawl("https://c.example/doc"))?.title, "Doc");
+  assert.equal(robotsFetches, 1);
+  clock += 24 * 60 * 60 * 1000; // a day later: fetched again, and the new rule is obeyed
+  assert.equal(await crawl("https://c.example/doc"), null);
+  assert.equal(robotsFetches, 2);
+});
+
+test("an unreachable robots.txt (5xx or network error) means disallow, and is asked again later", async () => {
+  let status = 503;
+  let fail = false;
+  const pages = [];
+  const fetch = async (url) => {
+    if (url.endsWith("/robots.txt")) {
+      if (fail) throw new TypeError("fetch failed");
+      return new Response("", { status, headers: { "content-type": "text/plain" } });
+    }
+    pages.push(url);
+    return new Response("<title>Doc</title>", { headers: { "content-type": "text/html" } });
+  };
+  let clock = 0;
+  const crawl = createCrawler({ fetch, now: () => clock });
+  assert.equal(await crawl("https://d.example/doc"), null); // 503
+  fail = true;
+  assert.equal(await crawl("https://f.example/doc"), null); // network error
+  assert.deepEqual(pages, []);
+  status = 404; // a missing robots.txt allows everything
+  fail = false;
+  clock += 11 * 60 * 1000;
+  assert.equal((await crawl("https://d.example/doc"))?.title, "Doc");
+});
