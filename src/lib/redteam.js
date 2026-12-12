@@ -126,14 +126,16 @@ const SECRET_RULES = [
   // Either a known prefix or an unbroken run: "sk-" also starts CSS classes, and Anthropic keys have their own rule.
   ["critical", "OpenAI API key", /\bsk-(?:(?:proj|svcacct|admin|or-v1)-[A-Za-z0-9_-]{32,}|[A-Za-z0-9]{32,})/],
   ["critical", "Stripe live secret", /\b(sk|rk)_live_[A-Za-z0-9]{20,}/],
-  ["critical", "Private key block", /-----BEGIN (RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY( BLOCK)?-----/],
+  ["critical", "Private key block", /-----BEGIN (RSA |EC |OPENSSH |DSA |PGP |ENCRYPTED )?PRIVATE KEY( BLOCK)?-----/],
   ["high", "Slack token", /\bxox[abprs]-[A-Za-z0-9-]{10,}/],
   ["high", "Google API key", /\bAIza[0-9A-Za-z_-]{35}\b/],
   ["high", "Supabase service role JWT", /service_role[^\n]{0,40}eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}/],
   ["medium", "Hard-coded credential assignment", /\b(password|passwd|secret|api_?key|access_?token|auth_?token)\b\s*[:=]\s*["'][^"'\s]{12,}["']/i],
 ];
 const SKIP_EXT = /\.(png|jpe?g|gif|webp|ico|svg|pdf|zip|gz|woff2?|ttf|otf|mp4|mov|mp3|wav|apk|jar|lock|map)$/i;
-const PLACEHOLDER = /(example|placeholder|your[_-]|xxxx|changeme|dummy|test|<.*>|\$\{|process\.env)/i;
+// "test" only where no letter precedes it (test_key, sk_test_, TEST-1), so "latest" or "attestation"
+// on the line does not hide a real credential.
+const PLACEHOLDER = /(example|placeholder|your[_-]|xxxx|changeme|dummy|(?<![a-z])test|<.*>|\$\{|process\.env)/i;
 
 const mask = (s) => (s.length <= 8 ? "****" : s.slice(0, 6) + "…" + "*".repeat(6));
 /** Tells two matches apart without storing either. */

@@ -62,3 +62,15 @@ test("each distinct secret on one line is its own finding", () => {
   assert.notEqual(found[0].fp, found[1].fp);
   assert.ok(found.every((f) => f.location === "keys.txt:1" && !f.detail.includes(a) && !f.detail.includes(b)));
 });
+
+test("an encrypted PKCS#8 private key is a private key block", () => {
+  assert.deepEqual(titles(`${"-----BEGIN "}ENCRYPTED PRIVATE KEY-----`), ["Private key block in source"]);
+});
+
+test("a credential on a line that says 'latest' is still reported; test placeholders are not", () => {
+  const value = "Zq8".repeat(6);
+  assert.deepEqual(titles(`api_key = "${value}" // latest rotation`), ["Hard-coded credential assignment in source"]);
+  assert.deepEqual(titles(`password: "${value}", // attestation`), ["Hard-coded credential assignment in source"]);
+  assert.deepEqual(titles(`api_key = "test_${value}"`), []);
+  assert.deepEqual(titles(`api_key = "${value}" // for TEST only`), []);
+});
