@@ -1,7 +1,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { validateEntry, loadProviderEntries } from "../src/lib/llm-config.js";
+import { validateEntry, loadProviderEntries, isLoopback } from "../src/lib/llm-config.js";
 import { createCustomRouter } from "../src/lib/llm-router.js";
 import { customRouters, aiChat } from "../src/lib/llm-registry.js";
 import { toAnthropic, fromAnthropic } from "../src/lib/llm-anthropic.js";
@@ -34,6 +34,22 @@ test("literal keys are rejected and never echoed", () => {
     assert.ok(!r.error.includes(secret));
   }
   assert.ok(validateEntry(MISTRAL).entry);
+});
+
+test("a keyed provider must use https unless it is on loopback", () => {
+  for (const baseUrl of ["http://api.example.com/v1", "http://10.0.0.5:8000/v1", "http://127.evil.example/v1", "http://localhost.example.com/v1"]) {
+    const r = validateEntry({ ...MISTRAL, baseUrl });
+    assert.ok(r.error && !r.entry, baseUrl);
+    assert.match(r.error, /https/);
+  }
+  for (const baseUrl of ["http://localhost:11434/v1", "http://127.0.0.1:8080/v1", "http://[::1]:1234/v1", "http://lm.localhost/v1", "https://api.example.com/v1"]) {
+    assert.ok(validateEntry({ ...MISTRAL, baseUrl }).entry, baseUrl);
+  }
+  // Keyless servers may use plain http anywhere (nothing secret is sent).
+  assert.ok(validateEntry({ ...MISTRAL, baseUrl: "http://10.0.0.5:8000/v1", apiKeyEnv: undefined }).entry);
+  assert.equal(isLoopback("127.0.0.1"), true);
+  assert.equal(isLoopback("LOCALHOST."), true);
+  assert.equal(isLoopback("127.0.0.1.nip.io"), false);
 });
 
 test("priority orders custom providers around the built-ins", () => {

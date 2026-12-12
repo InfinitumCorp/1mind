@@ -39,7 +39,7 @@ On 429, 403, 404, 5xx or a timeout the model is cooled down and the next Google 
 
 Set `AI_PROVIDERS_JSON` (a JSON array) or `AI_PROVIDERS_FILE` (path to a JSON file) and each entry becomes a model provider for Conjure and @search answers, with no code change. Fields: `name`, `kind` (`openai` for any OpenAI-compatible server, `anthropic` for the Messages API, `gemini`), `baseUrl`, `apiKeyEnv` (the NAME of the env var holding the key; omit for keyless local servers), `smart` / `fast` (a list tried in order, or `"auto"` to discover models from `GET /models`), `priority` (lower runs first; Google is 10, Claude 100, default 50), `headers`, `enabled`.
 
-Keys are only read from the env var named in `apiKeyEnv`. An entry with a literal key (`apiKey`, an `Authorization` header, an `sk-...` value) is rejected, and keys are never logged. A bad entry gets one warning and is skipped. Failover is the same as Google: 429/5xx/timeouts cool the model, the next model and then the next provider are tried.
+Keys are only read from the env var named in `apiKeyEnv`. An entry with a literal key (`apiKey`, an `Authorization` header, an `sk-...` value) is rejected, and keys are never logged. An entry with `apiKeyEnv` set must use an `https://` `baseUrl`; plain `http://` is only accepted for loopback hosts (`localhost`, `127.x`, `::1`) or keyless servers. A bad entry gets one warning and is skipped. Failover is the same as Google: 429/5xx/timeouts cool the model, the next model and then the next provider are tried.
 
 ```sh
 # 1. OpenAI-compatible host (Mistral; the same shape works for OpenRouter, Groq, Together, DeepSeek, xAI, vLLM)
