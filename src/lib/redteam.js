@@ -305,6 +305,11 @@ const SECURITY_HEADERS = [
  * ("export KEY=value", "KEY = value", lower-case or dotted keys). An HTML page is not one.
  */
 export const envFile = (b) => /^[ \t]*(?:export[ \t]+)?[A-Za-z_][\w.-]*[ \t]*=/m.test(b) && !/<html|<!doctype/i.test(b);
+/** RFC 6797 6.1.1: max-age is required, and max-age=0 tells the browser to forget the host. */
+export const hstsOn = (v) => {
+  const m = /(?:^|;)\s*max-age\s*=\s*"?(\d+)"?\s*(?:;|$)/i.exec(String(v || ""));
+  return Boolean(m) && Number(m[1]) > 0;
+};
 // Common accidental exposures. Each check has a content test so a SPA's catch-all 200 is not a false positive.
 const EXPOSURES = [
   ["/.git/HEAD", "critical", "Git metadata exposed", (b) => /^ref: refs\//.test(b)],
@@ -450,6 +455,9 @@ export async function scanSurface(domain, { log, signal }, net = SURFACE) {
     for (const [h, sev, title] of SECURITY_HEADERS) {
       if (h === "content-security-policy" && home.headers.get("content-security-policy-report-only")) continue;
       if (!home.headers.get(h)) out.push({ severity: sev, title, location: "/" });
+      else if (h === "strict-transport-security" && !hstsOn(home.headers.get(h))) {
+        out.push({ severity: sev, title, location: "/", detail: "max-age is 0 or missing, which turns HSTS off." });
+      }
     }
     if (!home.headers.get("x-frame-options") && !/frame-ancestors/i.test(home.headers.get("content-security-policy") || "")) out.push({ severity: "low", title: "Clickjacking protection missing", detail: "No X-Frame-Options or CSP frame-ancestors.", location: "/" });
     for (const h of ["x-powered-by", "server"]) {

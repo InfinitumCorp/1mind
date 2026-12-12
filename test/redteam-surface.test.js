@@ -1,7 +1,7 @@
 // An external-surface scan of a host that does not answer must not clear what an earlier scan saw.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { addDomain, scanSurface, scanSurfaces, getFindings, triage, head, envFile } from "../src/lib/redteam.js";
+import { addDomain, scanSurface, scanSurfaces, getFindings, triage, head, envFile, hstsOn } from "../src/lib/redteam.js";
 
 const domain = "surface-test.example.com";
 addDomain(domain, { operator: "test", attestation: true });
@@ -180,4 +180,19 @@ test("an exported-style .env is reported, and an upper-case CSP Frame-Ancestors 
   });
   assert.ok(got().includes("Environment file exposed"));
   assert.ok(!got().includes("Clickjacking protection missing"));
+});
+
+test("HSTS with max-age=0 or no max-age counts as missing", async () => {
+  assert.ok(hstsOn("max-age=31536000; includeSubDomains"));
+  assert.ok(hstsOn('includeSubDomains; Max-Age="600"'));
+  for (const v of ["max-age=0", "max-age=0; includeSubDomains", "includeSubDomains", "", "max-age=abc"]) assert.ok(!hstsOn(v), v);
+  const d = "hsts-off-test.example.com";
+  addDomain(d, { operator: "test", attestation: true });
+  await scanSurface(d, { log, signal: new AbortController().signal }, {
+    ...leaking,
+    get: async (url) => (url.endsWith(`${d}/`) ? page(200, "", { "strict-transport-security": "max-age=0" }) : page(404)),
+  });
+  const f = getFindings().find((x) => x.target === d && x.title === "HSTS missing");
+  assert.ok(f);
+  assert.match(f.detail, /max-age/);
 });
