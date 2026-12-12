@@ -271,6 +271,22 @@ async function checkJs(workspace, files, f) {
 }
 
 /**
+ * [file, earlier file] for every file whose path matches an earlier one except for letter case.
+ * A Linux host keeps both; Windows and macOS file systems ignore case, so unzipping the
+ * deliverable there keeps only one of them. (Folders that differ only in case just merge.)
+ */
+export function caseCollisions(files) {
+  const first = new Map();
+  const out = [];
+  for (const f of files) {
+    const key = f.toLowerCase();
+    if (first.has(key)) out.push([f, first.get(key)]);
+    else first.set(key, f);
+  }
+  return out;
+}
+
+/**
  * Run all checks. Returns { ok, results: [{file, check, ok, detail}] }.
  * `expected` is the list of files the plan promised.
  */
@@ -282,6 +298,9 @@ export async function verifyWorkspace(workspace, expected = []) {
     if (!files.includes(f)) results.push({ file: f, check: "exists", ok: false, detail: "planned file was not written" });
   }
   if (files.length === 0) results.push({ file: "*", check: "exists", ok: false, detail: "no files were written" });
+  for (const [f, other] of caseCollisions(files)) {
+    results.push({ file: f, check: "portable-name", ok: false, detail: `differs from ${other} only in letter case; on Windows and macOS one overwrites the other when the deliverable is unzipped` });
+  }
 
   for (const f of files) {
     const full = workspace.resolve(f);

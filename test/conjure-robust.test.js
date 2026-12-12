@@ -5,7 +5,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { Workspace, WorkspaceError } from "../src/conjure/workspace.js";
-import { verifyWorkspace } from "../src/conjure/verify.js";
+import { verifyWorkspace, caseCollisions } from "../src/conjure/verify.js";
 import { conjure, refine, parsePlan, plannedFiles, ConjureError } from "../src/conjure/engine.js";
 
 const tmp = () => fs.mkdtemp(path.join(os.tmpdir(), "1mind-conjure-"));
@@ -265,4 +265,19 @@ test("a CSS @import of a missing file is reported, with or without url()", async
   const failed = (await verifyWorkspace(ws)).results.filter((r) => !r.ok);
   assert.equal(failed.length, 1, JSON.stringify(failed));
   assert.match(failed[0].detail, /missing files: (gone\.css, also-gone\.css|also-gone\.css, gone\.css)$/);
+});
+
+test("files whose paths differ only in letter case fail verification (they collide when unzipped on Windows/macOS)", async () => {
+  assert.deepEqual(caseCollisions(["README.md", "docs/a.md", "Docs/b.md", "readme.md", "src/App.txt", "SRC/app.TXT"]), [
+    ["readme.md", "README.md"],
+    ["SRC/app.TXT", "src/App.txt"],
+  ]);
+  // A case-sensitive host (the Linux server) can hold both; stand in for it so the test runs anywhere.
+  const root = await tmp();
+  const ws = { root, list: async () => ["README.md", "notes/a.txt", "readme.md"], resolve: (f) => path.join(root, f), read: async () => "" };
+  const failed = (await verifyWorkspace(ws)).results.filter((r) => !r.ok);
+  assert.equal(failed.length, 1, JSON.stringify(failed));
+  assert.equal(failed[0].file, "readme.md");
+  assert.equal(failed[0].check, "portable-name");
+  assert.match(failed[0].detail, /README\.md only in letter case/);
 });
