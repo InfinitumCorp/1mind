@@ -561,9 +561,26 @@ function buildPrompt(query, sources, context) {
 
 /** Keeps only citations that point at real sources, and lists the ones used. */
 export function checkCitations(answer, count) {
-  const text = String(answer).replace(/\[(\d{1,2})\]/g, (all, n) => (Number(n) >= 1 && Number(n) <= count ? all : ""));
+  // Models often group citations as [1, 2] or [1-3] despite the prompt; rewrite those to [1][2] / [1][2][3]
+  // so they are range-checked and counted like single ones. A group with 0 in it ([0, 1]) is left alone:
+  // it's an interval or a list in the answer, not a citation.
+  const grouped = String(answer).replace(/\[(\d{1,2}(?:\s*(?:,|[-\u2013])\s*\d{1,2})+)\]/g, (all, body) => {
+    const nums = [];
+    for (const part of body.split(",")) {
+      const [a, b] = part.split(/[-\u2013]/).map((x) => Number(x.trim()));
+      if (b === undefined) nums.push(a);
+      else if (a >= 1 && b > a && b - a < 20) for (let n = a; n <= b; n++) nums.push(n);
+      else return all;
+    }
+    return nums.every((n) => n >= 1) ? nums.map((n) => `[${n}]`).join("") : all;
+  });
+  const text = grouped
+    .replace(/\[(\d{1,2})\]/g, (all, n) => (Number(n) >= 1 && Number(n) <= count ? all : ""))
+    .slice(0, MAX_ANSWER)
+    .replace(/\[\d{0,2}$/, "")
+    .trim();
   const used = [...new Set([...text.matchAll(/\[(\d{1,2})\]/g)].map((m) => Number(m[1])))].sort((a, b) => a - b);
-  return { text: text.slice(0, MAX_ANSWER).trim(), used };
+  return { text, used };
 }
 
 /* ---------------- the search client ---------------- */

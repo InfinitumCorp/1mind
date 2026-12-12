@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createCrawler, isPublicUrl } from "../src/search/search.mjs";
+import { checkCitations, createCrawler, isPublicUrl } from "../src/search/search.mjs";
 
 test("isPublicUrl refuses private names written with a trailing dot", () => {
   assert.equal(isPublicUrl("http://localhost./"), false);
@@ -107,4 +107,20 @@ test("extractText keeps a meta description that contains the other kind of quote
   assert.equal(extractText(`<meta name="description" content="It's fast and it's free">`).description, "It's fast and it's free");
   assert.equal(extractText(`<meta content='Say "hi" today' name='description'>`).description, 'Say "hi" today');
   assert.equal(extractText(`<meta name="description" content="">`).description, "");
+});
+
+test("checkCitations reads grouped citations [1, 2] and [1-3], dropping numbers past the source count", () => {
+  assert.deepEqual(checkCitations("Fast [1, 2]. Cheap [2-4]. Wrong [3, 9].", 4), {
+    text: "Fast [1][2]. Cheap [2][3][4]. Wrong [3].",
+    used: [1, 2, 3, 4],
+  });
+  assert.deepEqual(checkCitations("Range [1–2] and single [5] of 3.", 3), { text: "Range [1][2] and single  of 3.", used: [1, 2] });
+  // Not citations: an interval with 0, a reversed range.
+  assert.deepEqual(checkCitations("p is in [0, 1]; odd [3-1].", 5), { text: "p is in [0, 1]; odd [3-1].", used: [] });
+});
+
+test("checkCitations does not count a citation cut off by the answer length limit", () => {
+  const out = checkCitations(`${"a".repeat(11_998)} [2]`, 3); // the cut falls inside "[2]"
+  assert.deepEqual(out.used, []);
+  assert.ok(!/\[\d*$/.test(out.text));
 });
