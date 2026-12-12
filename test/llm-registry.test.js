@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { validateEntry, loadProviderEntries, isLoopback } from "../src/lib/llm-config.js";
 import { createCustomRouter } from "../src/lib/llm-router.js";
-import { customRouters, aiChat } from "../src/lib/llm-registry.js";
+import { customRouters, aiChat, sharedRouterCount } from "../src/lib/llm-registry.js";
 import { toAnthropic, fromAnthropic } from "../src/lib/llm-anthropic.js";
 import { GoogleUnavailable } from "../src/lib/google-ai.js";
 import { GoogleProvider, FailoverProvider } from "../src/conjure/google-provider.js";
@@ -145,6 +145,34 @@ test("the process keeps one router per configured provider, so cooldowns outlive
   } finally {
     if (before === undefined) delete process.env.AI_PROVIDERS_JSON;
     else process.env.AI_PROVIDERS_JSON = before;
+  }
+});
+
+test("edited, rotated or removed providers replace their cached router instead of piling up", () => {
+  const before = { j: process.env.AI_PROVIDERS_JSON, k: process.env.TEST_ROTATE_KEY };
+  const entry = (m) => ({ name: "rot", kind: "openai", baseUrl: "https://example.invalid/v1", apiKeyEnv: "TEST_ROTATE_KEY", smart: [m] });
+  try {
+    process.env.TEST_ROTATE_KEY = "k1";
+    process.env.AI_PROVIDERS_JSON = JSON.stringify([entry("a")]);
+    const first = customRouters({ warn() {} })[0].router;
+    for (const m of ["b", "c", "d"]) {
+      process.env.AI_PROVIDERS_JSON = JSON.stringify([entry(m)]);
+      customRouters({ warn() {} });
+    }
+    assert.equal(sharedRouterCount(), 1);
+    process.env.TEST_ROTATE_KEY = "k2";
+    const rotated = customRouters({ warn() {} })[0].router;
+    assert.notEqual(rotated, first);
+    assert.equal(customRouters({ warn() {} })[0].router, rotated);
+    assert.equal(sharedRouterCount(), 1);
+    process.env.AI_PROVIDERS_JSON = "[]";
+    customRouters({ warn() {} });
+    assert.equal(sharedRouterCount(), 0);
+  } finally {
+    for (const [k, v] of [["AI_PROVIDERS_JSON", before.j], ["TEST_ROTATE_KEY", before.k]]) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
   }
 });
 
