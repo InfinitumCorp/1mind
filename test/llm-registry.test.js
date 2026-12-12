@@ -127,6 +127,26 @@ test("a rate-limited or overloaded Claude falls through to the next provider; a 
   }
 });
 
+test("failover chain: empty chain rejected, cancelled run calls no provider, abort mid-failover stops the chain", async () => {
+  assert.throws(() => new FailoverProvider([]), TypeError);
+  assert.throws(() => new FailoverProvider(), TypeError);
+  const calls = [];
+  const down = (name, ac) => ({ name, model: name, turn: async () => { calls.push(name); ac?.abort(); throw new GoogleUnavailable("down"); } });
+  const up = { name: "up", model: "u", turn: async () => { calls.push("up"); return { content: [], stop_reason: "end_turn" }; } };
+  const pre = new AbortController();
+  pre.abort();
+  await assert.rejects(new FailoverProvider([down("a"), up]).turn({ signal: pre.signal }), Anthropic.APIUserAbortError);
+  assert.deepEqual(calls, []);
+  const mid = new AbortController();
+  await assert.rejects(new FailoverProvider([down("a", mid), up]).turn({ signal: mid.signal }), GoogleUnavailable);
+  assert.deepEqual(calls, ["a"]);
+  const list = [down("b"), up];
+  const fo = new FailoverProvider(list);
+  list.length = 0;
+  await fo.turn({});
+  assert.equal(fo.name, "up");
+});
+
 test("anthropic adapter sends no temperature and treats a non-Messages 200 as unavailable", async () => {
   assert.equal("temperature" in toAnthropic({ temperature: 0.2, messages: [] }, "claude-x"), false);
   const entry = validateEntry({ name: "claude", kind: "anthropic", baseUrl: "https://api.anthropic.com/v1", apiKeyEnv: "ANT", smart: ["claude-x"] }).entry;
