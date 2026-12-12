@@ -1,7 +1,7 @@
 // An external-surface scan of a host that does not answer must not clear what an earlier scan saw.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { addDomain, scanSurface, scanSurfaces, getFindings, triage, head, envFile, hstsOn } from "../src/lib/redteam.js";
+import { addDomain, scanSurface, scanSurfaces, getFindings, triage, head, envFile, hstsOn, framingBlocked } from "../src/lib/redteam.js";
 
 const domain = "surface-test.example.com";
 addDomain(domain, { operator: "test", attestation: true });
@@ -207,4 +207,20 @@ test("a Content-Security-Policy-Report-Only header alone is reported as CSP miss
   const f = getFindings().find((x) => x.target === d && x.title === "Content-Security-Policy missing");
   assert.ok(f);
   assert.match(f.detail, /Report-Only/);
+});
+
+test("clickjacking protection needs X-Frame-Options DENY/SAMEORIGIN or a frame-ancestors that is not *", async () => {
+  for (const [xfo, csp] of [["DENY"], ["sameorigin"], ["SAMEORIGIN, SAMEORIGIN"], [null, "frame-ancestors 'none'"], [null, "default-src 'self'; Frame-Ancestors https://a.example"], ["ALLOWALL", "frame-ancestors 'self'"]]) {
+    assert.ok(framingBlocked(xfo, csp), `${xfo} | ${csp}`);
+  }
+  for (const [xfo, csp] of [[null, null], ["ALLOWALL"], ["ALLOW-FROM https://a.example"], ["DENY, SAMEORIGIN"], [null, "frame-ancestors *"], [null, "default-src 'self'"], [null, "default-src 'self' frame-ancestors"]]) {
+    assert.ok(!framingBlocked(xfo, csp), `${xfo} | ${csp}`);
+  }
+  const d = "xfo-allowall-test.example.com";
+  addDomain(d, { operator: "test", attestation: true });
+  await scanSurface(d, { log, signal: new AbortController().signal }, {
+    ...leaking,
+    get: async (url) => (url.endsWith(`${d}/`) ? page(200, "", { "x-frame-options": "ALLOWALL", "content-security-policy": "default-src 'self'; frame-ancestors *" }) : page(404)),
+  });
+  assert.ok(getFindings().some((x) => x.target === d && x.title === "Clickjacking protection missing"));
 });

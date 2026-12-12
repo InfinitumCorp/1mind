@@ -310,6 +310,19 @@ export const hstsOn = (v) => {
   const m = /(?:^|;)\s*max-age\s*=\s*"?(\d+)"?\s*(?:;|$)/i.exec(String(v || ""));
   return Boolean(m) && Number(m[1]) > 0;
 };
+/**
+ * Clickjacking protection: X-Frame-Options DENY or SAMEORIGIN (browsers ignore any other value,
+ * including the obsolete ALLOW-FROM, and a list of differing values), or a CSP frame-ancestors directive that does not allow
+ * every origin ("*"). Several policies may arrive comma-joined; each is enforced.
+ */
+export const framingBlocked = (xfo, csp) => {
+  const xfos = String(xfo || "").split(",").map((v) => v.trim().toLowerCase());
+  if (/^(deny|sameorigin)$/.test(xfos[0]) && xfos.every((v) => v === xfos[0])) return true;
+  return String(csp || "")
+    .split(/[;,]/)
+    .map((d) => d.trim().split(/\s+/))
+    .some(([name, ...src]) => /^frame-ancestors$/i.test(name) && !src.includes("*"));
+};
 // Common accidental exposures. Each check has a content test so a SPA's catch-all 200 is not a false positive.
 const EXPOSURES = [
   ["/.git/HEAD", "critical", "Git metadata exposed", (b) => /^ref: refs\//.test(b)],
@@ -462,7 +475,7 @@ export async function scanSurface(domain, { log, signal }, net = SURFACE) {
         out.push({ severity: sev, title, location: "/", detail: "max-age is 0 or missing, which turns HSTS off." });
       }
     }
-    if (!home.headers.get("x-frame-options") && !/frame-ancestors/i.test(home.headers.get("content-security-policy") || "")) out.push({ severity: "low", title: "Clickjacking protection missing", detail: "No X-Frame-Options or CSP frame-ancestors.", location: "/" });
+    if (!framingBlocked(home.headers.get("x-frame-options"), home.headers.get("content-security-policy"))) out.push({ severity: "low", title: "Clickjacking protection missing", detail: "No X-Frame-Options or CSP frame-ancestors.", location: "/" });
     for (const h of ["x-powered-by", "server"]) {
       const v = home.headers.get(h);
       if (v && /\d/.test(v)) out.push({ severity: "info", title: `Version disclosure in ${h}`, detail: v });
