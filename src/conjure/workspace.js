@@ -31,6 +31,11 @@ export class Workspace {
     if (relPath.includes("\\")) throw new WorkspaceError(`path escapes the workspace: ${relPath}`);
     // On NTFS "name:stream" writes into the file "name", sidestepping checks on the name.
     if (relPath.includes(":")) throw new WorkspaceError(`path must not contain ":": ${relPath}`);
+    // Characters Windows refuses in a file name: a deliverable written on Linux with one of
+    // these can't be unzipped on Windows (and on a Windows host the write fails as a raw fs error).
+    if (/[<>"|?*\x00-\x1f]/.test(relPath)) {
+      throw new WorkspaceError(`path is not a valid file name on Windows: ${JSON.stringify(relPath)}`);
+    }
     // Checked on every host: deliverables are zipped and opened on Windows too.
     for (const seg of relPath.split("/")) {
       if (seg === "" || seg === "." || seg === "..") continue;

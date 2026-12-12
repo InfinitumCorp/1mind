@@ -46,7 +46,7 @@ test("workspace rejects paths that escape the root", async () => {
 
 test("workspace rejects names Windows treats as devices or trims", async () => {
   const ws = await new Workspace(await tmp()).init();
-  for (const bad of ["nul", "NUL.txt", "con.js", "a/aux.html", "com1", "lpt9.log", "index.html.", "dir /x.js", "x.js "]) {
+  for (const bad of ["nul", "NUL.txt", "con.js", "a/aux.html", "com1", "lpt9.log", "index.html.", "dir /x.js", "x.js ", "a?b.html", "what*.js", 'say"hi".txt', "a<b>.md", "x|y.txt", "tab\there.js", "line\nbreak.css"]) {
     await assert.rejects(ws.write(bad, "x"), WorkspaceError, `should reject ${JSON.stringify(bad)}`);
   }
   for (const ok of ["console.js", "nullable.js", "com10.txt", "a/./b.js", ".env.example"]) {
