@@ -473,6 +473,9 @@ export async function scanSurface(domain, { log, signal }, net = SURFACE) {
       }
       else if (h === "strict-transport-security" && !hstsOn(home.headers.get(h))) {
         out.push({ severity: sev, title, location: "/", detail: "max-age is 0 or missing, which turns HSTS off." });
+      } else if (h === "x-content-type-options" && !/^\s*nosniff\s*(?:,|$)/i.test(home.headers.get(h))) {
+        // Fetch spec: browsers act only on "nosniff" (the first value); anything else is ignored.
+        out.push({ severity: sev, title, location: "/", detail: `Value "${home.headers.get(h).slice(0, 60)}" is ignored; only "nosniff" works.` });
       }
     }
     if (!framingBlocked(home.headers.get("x-frame-options"), home.headers.get("content-security-policy"))) out.push({ severity: "low", title: "Clickjacking protection missing", detail: "No X-Frame-Options or CSP frame-ancestors.", location: "/" });

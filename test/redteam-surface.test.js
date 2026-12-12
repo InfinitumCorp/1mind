@@ -224,3 +224,17 @@ test("clickjacking protection needs X-Frame-Options DENY/SAMEORIGIN or a frame-a
   });
   assert.ok(getFindings().some((x) => x.target === d && x.title === "Clickjacking protection missing"));
 });
+
+test("X-Content-Type-Options with a value other than nosniff counts as missing", async () => {
+  const d = "xcto-test.example.com";
+  addDomain(d, { operator: "test", attestation: true });
+  const scan = (v) => scanSurface(d, { log, signal: new AbortController().signal }, {
+    ...leaking,
+    get: async (url) => (url.endsWith(`${d}/`) ? page(200, "", { "x-content-type-options": v }) : page(404)),
+  });
+  const has = () => getFindings().some((x) => x.target === d && x.title === "X-Content-Type-Options missing");
+  await scan("sniff");
+  assert.ok(has());
+  await scan("NoSniff");
+  assert.ok(!has());
+});
