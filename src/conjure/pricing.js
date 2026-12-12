@@ -18,8 +18,11 @@ export function addUsage(total, u) {
   return total;
 }
 
+// A response can name a dated snapshot ("claude-sonnet-5-5-20261001") of a listed alias.
+const priceOf = (model) => (typeof model === "string" ? PRICES[model] ?? PRICES[model.replace(/-\d{8}$/, "")] : undefined);
+
 function rawCost(model, usage) {
-  const p = PRICES[model];
+  const p = priceOf(model);
   if (!p) return null;
   return (
     ((Number(usage.input_tokens) || 0) * p.input +

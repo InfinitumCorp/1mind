@@ -300,6 +300,7 @@ test("cost prices each turn at the model that answered it, across failover", asy
   assert.equal(t.costUsd, 2);
   assert.equal(t.usage.input_tokens, 2 * M);
   assert.equal(new CostTally().add("mock", { input_tokens: 5 }).costUsd, null);
+  assert.equal(new CostTally().add("claude-sonnet-5-5-20261001", { input_tokens: M }).costUsd, 2);
 
   // The plan turn is answered by Claude (Opus); the provider then fails over to a free model.
   const mock = new MockProvider();
