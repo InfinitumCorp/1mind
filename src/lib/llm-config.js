@@ -9,6 +9,12 @@ const SECRET_FIELDS = /^(api[-_]?key|key|token|secret|password|bearer|authorizat
 const SECRET_HEADERS = /^(authorization|x-api-key|api-key|x-goog-api-key|proxy-authorization)$/i;
 const LOOKS_LIKE_KEY = /\b(sk-[A-Za-z0-9_-]{8,}|AIza[0-9A-Za-z_-]{20,}|gsk_[A-Za-z0-9]{10,}|xai-[A-Za-z0-9]{10,}|Bearer\s+\S{8,})/;
 
+/** localhost, *.localhost, 127.0.0.0/8 and ::1. */
+export function isLoopback(hostname) {
+  const h = String(hostname || "").toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
+  return h === "localhost" || h.endsWith(".localhost") || h === "::1" || /^127(\.\d{1,3}){3}$/.test(h);
+}
+
 /** Returns { entry } or { error } for one raw entry. Never echoes a secret in the error. */
 export function validateEntry(raw) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { error: "entry is not an object" };
@@ -31,6 +37,8 @@ export function validateEntry(raw) {
     } catch {
       return { error: `${tag}: baseUrl is not a valid http(s) URL` };
     }
+    // A key sent over plain http is readable by anyone on the path; only loopback may skip TLS.
+    if (raw.apiKeyEnv && baseUrl.startsWith("http:") && !isLoopback(new URL(baseUrl).hostname)) return { error: `${tag}: baseUrl must use https when apiKeyEnv is set (plain http is only allowed for localhost)` };
   }
   const tier = (v) => (v === "auto" ? "auto" : Array.isArray(v) ? v.filter((x) => typeof x === "string" && x) : null);
   const smart = tier(raw.smart);
