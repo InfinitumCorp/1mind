@@ -42,3 +42,11 @@ test("withNetworkRetry retries network failures only", async () => {
 
   await assert.rejects(withNetworkRetry(async () => { throw new Error("ETIMEDOUT"); }, { wait: async () => false }), /ETIMEDOUT/);
 });
+
+test("waitOnline stops at once when the job is cancelled mid-wait", async () => {
+  const ac = new AbortController();
+  setTimeout(() => ac.abort(), 20);
+  const t0 = Date.now();
+  await assert.rejects(waitOnline({ check: async () => false, everyMs: 60_000, maxMs: 120_000, signal: ac.signal }), /cancelled/);
+  assert.ok(Date.now() - t0 < 5000, "waited out the poll interval");
+});

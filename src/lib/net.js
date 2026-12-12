@@ -35,8 +35,18 @@ export async function waitOnline({ log = () => {}, signal, maxMs = 30 * 60_000, 
       log(`network down; waiting up to ${Math.round(maxMs / 60_000)} min for it to return`, "error");
       told = true;
     }
-    await new Promise((r) => setTimeout(r, everyMs));
+    // Cancelling a fleet job mid-outage must not sit out the rest of the poll interval.
+    await new Promise((resolve) => {
+      const done = () => {
+        clearTimeout(t);
+        signal?.removeEventListener("abort", done);
+        resolve();
+      };
+      const t = setTimeout(done, everyMs);
+      signal?.addEventListener("abort", done, { once: true });
+    });
   }
+  if (signal?.aborted) throw new Error("cancelled");
   return false;
 }
 
