@@ -9,6 +9,8 @@ function nodeCheck(file, root) {
   return new Promise((resolve) => {
     const child = spawn(process.execPath, ["--check", file], { stdio: ["ignore", "ignore", "pipe"], env: { ...process.env, NO_COLOR: "1", FORCE_COLOR: "0" } });
     let stderr = "";
+    // Decode as a stream: a non-ASCII path in the message can be split across two chunks.
+    child.stderr.setEncoding("utf8");
     child.stderr.on("data", (d) => (stderr += d));
     child.on("close", (code) => {
       // Keep only the useful part: "file:line", the source excerpt and the error line,
