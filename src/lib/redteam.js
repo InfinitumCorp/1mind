@@ -423,16 +423,16 @@ async function get(url, signal) {
 /**
  * The absolute URL a redirect points to, if it is HTTPS on the scanned site: the domain itself, a
  * subdomain of it (owned by whoever owns the domain), or the parent when the domain is its "www."
- * name. Anything else (another site, a downgrade to http) is not followed.
+ * name. Anything else (another site, another scheme than `protocol`) is not followed.
  */
-export function sameSiteRedirect(domain, location, base) {
+export function sameSiteRedirect(domain, location, base, protocol = "https:") {
   let u;
   try {
     u = new URL(String(location || ""), base);
   } catch {
     return null;
   }
-  if (!location || u.protocol !== "https:" || u.username || u.password) return null;
+  if (!location || u.protocol !== protocol || u.username || u.password) return null;
   const host = u.hostname.toLowerCase().replace(/\.$/, "");
   const ok = host === domain || host.endsWith(`.${domain}`) || domain === `www.${host}`;
   return ok ? u.href : null;
@@ -501,10 +501,22 @@ export async function scanSurface(domain, { log, signal }, net = SURFACE) {
   }
 
   try {
-    const plain = await net.get(`http://${domain}/`, signal);
-    const loc = plain.headers.get("location") || "";
+    // A plain-HTTP hop on the same site first (http://apex -> http://www -> https://www) is fine.
+    let url = `http://${domain}/`;
+    let plain = await net.get(url, signal);
+    let https = false;
+    for (let i = 0; i < 5 && plain.status >= 300 && plain.status < 400; i++) {
+      const loc = plain.headers.get("location");
+      if (/^https:/i.test(String(loc || "").trim())) {
+        https = true;
+        break;
+      }
+      const next = sameSiteRedirect(domain, loc, url, "http:");
+      if (!next) break;
+      plain = await net.get((url = next), signal);
+    }
     if (noAnswer(plain.status)) keep(titled(/^HTTP does not redirect/));
-    else if (!(plain.status >= 300 && plain.status < 400 && loc.startsWith("https://"))) out.push({ severity: "medium", title: "HTTP does not redirect to HTTPS", detail: `status ${plain.status}` });
+    else if (!https) out.push({ severity: "medium", title: "HTTP does not redirect to HTTPS", detail: `status ${plain.status}` });
   } catch (e) {
     log(`http check: ${e.message}`, "stderr");
     keep(titled(/^HTTP does not redirect/));

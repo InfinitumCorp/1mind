@@ -308,3 +308,20 @@ test("a home page that redirects within the site is read from the page it lands 
   assert.ok(t().includes("HSTS missing"));
   assert.ok(!t().includes("Content-Security-Policy missing"));
 });
+
+test("HTTP that reaches HTTPS through a same-site http hop, or with an upper-case scheme, redirects to HTTPS", async () => {
+  const d = "http-chain-test.example.com";
+  addDomain(d, { operator: "test", attestation: true });
+  const scan = (plain) =>
+    scanSurface(d, { log, signal: new AbortController().signal }, { ...leaking, get: async (url) => plain[url] || page(404) });
+  const has = () => getFindings().some((x) => x.target === d && x.title === "HTTP does not redirect to HTTPS");
+  await scan({ [`http://${d}/`]: page(301, "", { location: `http://www.${d}/` }), [`http://www.${d}/`]: page(301, "", { location: `https://www.${d}/` }) });
+  assert.ok(!has());
+  await scan({ [`http://${d}/`]: page(301, "", { location: `HTTPS://${d}/` }) });
+  assert.ok(!has());
+  // Off-site plain-HTTP hop, or a loop that never reaches HTTPS, still fails.
+  await scan({ [`http://${d}/`]: page(302, "", { location: "http://elsewhere.example/" }) });
+  assert.ok(has());
+  await scan({ [`http://${d}/`]: page(302, "", { location: `http://${d}/` }) });
+  assert.ok(has());
+});
