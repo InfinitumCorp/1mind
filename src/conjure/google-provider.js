@@ -96,13 +96,22 @@ export class FailoverProvider {
     for (const p of this.providers) {
       // A run already cancelled must not open a request (and spend tokens) on any provider.
       if (args?.signal?.aborted) throw lastErr ?? new Anthropic.APIUserAbortError();
+      // Track whether this provider already streamed text: if it then fails mid-reply, the next
+      // provider would re-emit the whole answer and the user would see it twice, so stop here.
+      let emitted = false;
+      const onText = args?.onText
+        ? (t, ph) => {
+            if (t) emitted = true;
+            return args.onText(t, ph);
+          }
+        : undefined;
       try {
-        const r = await p.turn(args);
+        const r = await p.turn(onText ? { ...args, onText } : args);
         this.name = p.name;
         this.model = p.model;
         return r;
       } catch (e) {
-        if (!canFailOver(e) || args?.signal?.aborted) throw e;
+        if (!canFailOver(e) || args?.signal?.aborted || emitted) throw e;
         lastErr = e;
       }
     }
