@@ -223,3 +223,19 @@ test("search routes report not-configured (503) and status, never 500", async ()
   assert.equal((await post("/api/search", { query: "hello" })).status, 503);
   assert.equal((await post("/api/search", {})).status, 503);
 });
+
+test("the deliverable list hands out preview links that open on the preview origin", async () => {
+  const dir = `link-test-${process.pid}`;
+  const root = fileURLToPath(new URL(`../workspace/conjured/${dir}`, import.meta.url));
+  fs.mkdirSync(root, { recursive: true });
+  fs.writeFileSync(path.join(root, "index.html"), "<p>linked</p>");
+  fs.writeFileSync(path.join(root, "conjure.json"), "{}");
+  try {
+    const list = (await (await call("/api/conjure")).json()).deliverables;
+    const r = await fetch(list.find((d) => d.dir === dir).preview);
+    assert.equal(r.status, 200);
+    assert.equal(await r.text(), "<p>linked</p>");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

@@ -17,6 +17,7 @@ import { conjure, refine } from "./conjure/engine.js";
 import { conjureEvents } from "./conjure/job-log.js";
 import { cidConfig, startSignIn, finishSignIn, clearPending, ownerMatch } from "./lib/cid.js";
 import { zipDeliverable } from "./conjure/zip.js";
+import { previewPath, splitPreviewPath, previewAllows } from "./lib/preview-link.js";
 import * as oc from "./lib/openclaw.js";
 import { searchStatus, askSearch } from "./lib/web-search.js";
 import { assistRoutes } from "./assist.js";
@@ -290,7 +291,9 @@ route("POST", "/api/redteam/scan", async (_, b) => {
 
 // Public origin of the preview server (its own origin, so generated code can't call the 1MIND API).
 const PREVIEW_URL = (process.env.ONEMIND_PREVIEW_URL || `http://127.0.0.1:${PREVIEW_PORT}`).replace(/\/+$/, "");
-route("GET", "/api/conjure", async () => ({ live: hasLiveModel(), deliverables: await deliverables(), previewPort: PREVIEW_PORT, previewBase: PREVIEW_URL }));
+// Each deliverable gets its own link, good for as long as a console session.
+const withPreviewLinks = (list) => list.map((d) => ({ ...d, preview: PREVIEW_URL + previewPath(SECRET, d.dir, SESSION_TTL_S) }));
+route("GET", "/api/conjure", async () => ({ live: hasLiveModel(), deliverables: withPreviewLinks(await deliverables()), previewPort: PREVIEW_PORT, previewBase: PREVIEW_URL }));
 route("POST", "/api/conjure", async (_, b) => {
   const intent = String(b.intent || "").trim();
   if (!intent || intent.length > 4000) throw httpError(400, "intent must be 1-4000 chars");
@@ -484,19 +487,26 @@ const server = http.createServer(async (req, res) => {
 const preview = http.createServer(async (req, res) => {
   if (req.method !== "GET") return res.writeHead(405).end();
   let url;
+  let token;
   let rel;
   try {
     url = new URL(req.url, "http://localhost");
-    rel = decodeURIComponent(url.pathname.slice(1));
+    token = splitPreviewPath(url.pathname);
+    rel = token && decodeURIComponent(token.rest);
   } catch {
     return res.writeHead(400).end();
   }
+  const denied = () => res.writeHead(403, { "content-type": "text/plain; charset=utf-8" }).end("preview link missing or expired: open the deliverable from the 1MIND console");
+  if (!token) return denied();
   let f = path.resolve(CONJURED_DIR, rel);
   if (!f.startsWith(CONJURED_DIR + path.sep)) return res.writeHead(403).end();
+  const segments = path.relative(CONJURED_DIR, f).split(path.sep);
+  // Checked against the folder the path resolves to, so one deliverable's link can't walk into another.
+  if (!previewAllows(SECRET, token, segments[0])) return denied();
   // This origin has no sign-in, so the engine's own files stay off it: the run transcript at any
   // depth, and the manifest (request, plan, change history, cost) at a deliverable's root.
   // Compare the way NTFS opens names: any case, trailing dots and spaces ignored.
-  const names = path.relative(CONJURED_DIR, f).split(path.sep).map((n) => n.toLowerCase().replace(/[. ]+$/, ""));
+  const names = segments.map((n) => n.toLowerCase().replace(/[. ]+$/, ""));
   if (names.at(-1) === "transcript.jsonl" || (names.length === 2 && names[1] === "conjure.json") || rel.includes(":")) return res.writeHead(404).end("not found");
   try {
     if ((await fsp.stat(f)).isDirectory()) {
@@ -505,7 +515,7 @@ const preview = http.createServer(async (req, res) => {
       f = path.join(f, "index.html");
     }
     const data = await fsp.readFile(f);
-    res.writeHead(200, { "content-type": MIME[path.extname(f).toLowerCase()] || "text/plain; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" }).end(data);
+    res.writeHead(200, { "content-type": MIME[path.extname(f).toLowerCase()] || "text/plain; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer" }).end(data);
   } catch {
     res.writeHead(404).end("not found");
   }

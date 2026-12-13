@@ -570,7 +570,6 @@ async function viewConjure() {
   const c = await api("/api/conjure");
   if (state.view !== "conjure") return;
   const running = state.ov.jobs.find((j) => j.kind.startsWith("conjure") && j.status === "running");
-  const previewBase = c.previewBase || `http://127.0.0.1:${c.previewPort}`;
   main.innerHTML = `
   <h1 class="view">Conjure</h1>
   <div class="view-sub up">Intent in, verified deliverable out · built into 1MIND · ${c.live ? "live Claude" : "offline mock provider (set ANTHROPIC_API_KEY in .env)"}</div>
@@ -587,7 +586,7 @@ async function viewConjure() {
   <table><thead><tr><th>Name</th><th>Intent</th><th>Verified</th><th>Files</th><th>Cost</th><th>Updated</th><th></th></tr></thead><tbody>
   ${c.deliverables.map((d) => `<tr><td><b>${esc(d.name || d.dir)}</b><div class="mono faint" style="font-size:10.5px">${esc(d.dir)}</div></td><td style="max-width:320px">${esc(d.intent)}${d.changes.length ? `<div class="mono faint" style="font-size:10.5px">+${d.changes.length} refinement(s)</div>` : ""}</td>
     <td>${d.ok ? chip("verified", "st-ok") : chip("unverified", "st-failed")}</td><td class="num">${Array.isArray(d.files) ? d.files.length : "—"}</td><td class="num">${d.costUsd != null ? "$" + Number(d.costUsd).toFixed(3) : "—"}</td><td class="mono faint">${ago(d.updatedAt)}</td>
-    <td class="row" style="flex-wrap:nowrap"><a class="btn ghost sm" style="display:inline-flex;align-items:center;text-decoration:none" target="_blank" rel="noopener" href="${previewBase}/${encodeURIComponent(d.dir)}/">Open</a><a class="btn ghost sm" style="display:inline-flex;align-items:center;text-decoration:none" href="/api/conjure/download?dir=${encodeURIComponent(d.dir)}">Zip</a><button class="btn ghost sm" data-refine="${esc(d.dir)}" ${running ? "disabled" : ""}>Refine</button></td></tr>`).join("") || `<tr><td colspan="7"><div class="empty">NOTHING CONJURED YET</div></td></tr>`}
+    <td class="row" style="flex-wrap:nowrap"><a class="btn ghost sm" style="display:inline-flex;align-items:center;text-decoration:none" target="_blank" rel="noopener" href="${esc(d.preview)}">Open</a><a class="btn ghost sm" style="display:inline-flex;align-items:center;text-decoration:none" href="/api/conjure/download?dir=${encodeURIComponent(d.dir)}">Zip</a><button class="btn ghost sm" data-refine="${esc(d.dir)}" ${running ? "disabled" : ""}>Refine</button></td></tr>`).join("") || `<tr><td colspan="7"><div class="empty">NOTHING CONJURED YET</div></td></tr>`}
   </tbody></table></div></div>`;
   const mock = () => $("#mock").checked;
   // The poll re-renders this view when a job changes: keep what has been typed.
