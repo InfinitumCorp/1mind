@@ -190,13 +190,27 @@ function checkCancelled(signal) {
   if (signal?.aborted) throw new ConjureCancelled();
 }
 
-/** Calls the provider, turning an abort into ConjureCancelled. */
-async function callModel(provider, args, signal) {
+/**
+ * Calls the provider, turning an abort into ConjureCancelled. If the model fails after it
+ * already streamed part of its reply, the user has seen a truncated answer: say so with a
+ * warning event (also kept in the transcript) before the error propagates.
+ */
+async function callModel(provider, args, signal, emit) {
   checkCancelled(signal);
+  let streamed = false;
+  const onText = args.onText
+    ? (text, phase) => {
+        if (text) streamed = true;
+        return args.onText(text, phase);
+      }
+    : undefined;
   try {
-    return await provider.turn({ ...args, signal });
+    return await provider.turn({ ...args, ...(onText ? { onText } : {}), signal });
   } catch (err) {
     if (signal?.aborted) throw new ConjureCancelled();
+    if (streamed && emit) {
+      emit({ type: "warning", phase: args.phase, message: `the model's ${args.phase ?? ""} reply was cut off mid-stream: ${err?.message ?? err}`.replace(/\s+/g, " ") });
+    }
     throw err;
   }
 }
@@ -221,7 +235,7 @@ async function forge({ provider, workspace, expected, firstMessage, maxTurns, ma
   let done = false;
 
   for (let turn = 0; turn < maxTurns && !done; turn++) {
-    const msg = await callModel(provider, { phase: "forge", system: FORGE_SYSTEM, messages, tools: TOOLS, effort: "high", onText }, signal);
+    const msg = await callModel(provider, { phase: "forge", system: FORGE_SYSTEM, messages, tools: TOOLS, effort: "high", onText }, signal, emit);
     addUsage(usage, msg.usage);
     assertNotRefused(msg, "forge");
 
@@ -339,7 +353,7 @@ export async function conjure({ intent, provider, outDir, maxTurns = 30, maxRepa
       jsonSchema: PLAN_SCHEMA,
       effort: "medium",
       onText: (text, phase) => emit({ type: "text", phase, text }),
-    }, signal);
+    }, signal, emit);
     addUsage(usage, planMsg.usage);
     assertNotRefused(planMsg, "plan");
     const plan = parsePlan(planMsg.content.filter((b) => b.type === "text").map((b) => b.text).join(""));
