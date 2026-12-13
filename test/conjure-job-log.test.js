@@ -52,3 +52,32 @@ test("a reply cut off mid-stream reaches the job log as a warning", async () => 
     await fs.rm(outDir, { recursive: true, force: true });
   }
 });
+
+test("streamed text deltas are joined into whole lines", () => {
+  const { lines, log } = collect();
+  const on = conjureEvents(log);
+  for (const text of ["Hel", "lo ", "world\r", "\n\n  indented", " line\nta", "il"]) on({ type: "text", phase: "forge", text });
+  assert.deepEqual(lines.map((x) => x.l), ["[forge] Hello world", "[forge]   indented line"]);
+  on({ type: "file", path: "a.js", bytes: 1 });
+  assert.deepEqual(lines.map((x) => x.l).slice(2), ["[forge] tail", "[file] path=a.js bytes=1"]);
+});
+
+test("unfinished text is written out on a phase change and when the run fails", () => {
+  const { lines, log } = collect();
+  const on = conjureEvents(log);
+  on({ type: "text", phase: "plan", text: "planning" });
+  on({ type: "text", phase: "forge", text: "forging" });
+  on({ type: "error", message: "boom" });
+  assert.deepEqual(lines.map((x) => x.l), ["[plan] planning", "[forge] forging"]);
+});
+
+test("a long reply without newlines is logged in pieces with nothing lost", () => {
+  const { lines, log } = collect();
+  const on = conjureEvents(log);
+  const long = `${"a".repeat(999)}😀${"b".repeat(1500)}`;
+  for (let i = 0; i < long.length; i += 7) on({ type: "text", phase: "forge", text: long.slice(i, i + 7) });
+  on({ type: "cancelled" });
+  const pieces = lines.map((x) => x.l).filter((l) => l.startsWith("[forge] ")).map((l) => l.slice("[forge] ".length));
+  assert.equal(pieces.join(""), long);
+  assert.ok(pieces.every((p) => p.length <= 1000 && p.isWellFormed()));
+});
