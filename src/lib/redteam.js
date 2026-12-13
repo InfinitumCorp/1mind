@@ -9,6 +9,7 @@ import tls from "node:tls";
 import crypto from "node:crypto";
 import { load, save, audit } from "./store.js";
 import { httpError } from "./http-body.js";
+import { withoutSecrets } from "./builder.js";
 import { noteGeo } from "./geo.js";
 import { listRepos, repoDir, owner, api, apiAll, validRepo, branchProtection } from "./github.js";
 
@@ -224,8 +225,10 @@ export async function scanDeps(repo, { exec, log }, gh = GITHUB) {
     log(`dependabot: ${alerts.length} open alert(s)`);
   } else {
     log(`dependabot unavailable (${alerts?.error || "disabled"}); falling back to local audit`);
+    // The repo picks its own registry, and npm/pnpm expand ${VAR} in its .npmrc: no 1MIND secrets here.
+    const env = withoutSecrets();
     if (fs.existsSync(path.join(dir, "package-lock.json"))) {
-      const r = await exec("npm", ["audit", "--json", "--omit=dev"], { cwd: dir, capture: true, quiet: true, allowFail: true });
+      const r = await exec("npm", ["audit", "--json", "--omit=dev"], { cwd: dir, env, capture: true, quiet: true, allowFail: true });
       const j = auditReport("npm", r.stdout);
       for (const [name, v] of Object.entries(j.vulnerabilities || {})) {
         // npm says "moderate" where 1MIND (and Dependabot) say "medium".
@@ -233,7 +236,7 @@ export async function scanDeps(repo, { exec, log }, gh = GITHUB) {
         out.push({ severity: SEVERITIES.includes(sev) ? sev : "medium", title: `${name}: vulnerable dependency`, location: "package-lock.json", detail: `range ${v.range}; fix ${v.fixAvailable ? "available" : "not available"}` });
       }
     } else if (fs.existsSync(path.join(dir, "pnpm-lock.yaml"))) {
-      const r = await exec("pnpm", ["audit", "--json", "--prod"], { cwd: dir, capture: true, quiet: true, allowFail: true });
+      const r = await exec("pnpm", ["audit", "--json", "--prod"], { cwd: dir, env, capture: true, quiet: true, allowFail: true });
       const j = auditReport("pnpm", r.stdout);
       for (const a of Object.values(j.advisories || {})) {
         const sev = a.severity === "moderate" ? "medium" : a.severity;
