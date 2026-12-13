@@ -17,6 +17,11 @@ export function load(name, fallback) {
     return structuredClone(fallback);
   }
   const m = masterKey();
+  // A sealed store without its key is not damage. Quarantining it would let the next save put the
+  // fallback in its place, and restoring the key would not bring the records back.
+  if (!m && sealedText(text)) {
+    throw new Error(`${name}.json is encrypted and INF512_MASTER_KEY is not set; restore the key (the file was left untouched)`);
+  }
   if (m && text.trim() && !text.trimStart().startsWith("{") && !text.trimStart().startsWith("[")) {
     // Sealed (base64) store: open it. Any other shape falls through to JSON.parse.
     try {

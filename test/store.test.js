@@ -2,8 +2,10 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import crypto from "node:crypto";
 import { DATA } from "../src/config.js";
 import { load, save, audit, readAudit } from "../src/lib/store.js";
+import { seal } from "../src/lib/inf512.js";
 
 test("save/load round-trips and leaves no temp file", () => {
   save("_t_roundtrip", { a: [1, 2], b: "x" });
@@ -53,4 +55,20 @@ test("readAudit returns newest first, honors limit, and audit returns the entry"
   assert.equal(two.length, 2);
   assert.equal(two[0].action, "_t.order.two");
   assert.equal(two[1].action, "_t.order.one");
+});
+
+test("a sealed store with no master key is left in place, never replaced by the fallback", () => {
+  const saved = process.env.INF512_MASTER_KEY;
+  delete process.env.INF512_MASTER_KEY;
+  const f = path.join(DATA, "_t_nokey.json");
+  const sealed = seal(new Uint8Array(crypto.randomBytes(64)), "records", "_t_nokey", '{"keep":true}');
+  try {
+    fs.writeFileSync(f, sealed);
+    assert.throws(() => load("_t_nokey", {}), /_t_nokey\.json is encrypted.*INF512_MASTER_KEY/);
+    assert.equal(fs.readFileSync(f, "utf8"), sealed);
+    assert.deepEqual(fs.readdirSync(DATA).filter((n) => n.startsWith("_t_nokey.json.corrupt-")), []);
+  } finally {
+    if (saved !== undefined) process.env.INF512_MASTER_KEY = saved;
+    fs.rmSync(f, { force: true });
+  }
 });
