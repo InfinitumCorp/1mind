@@ -37,9 +37,10 @@ so a record's name or an audit line's timestamp is bound into its authentication
   environment. They still run as the 1MIND user, so this does not stop hostile code from reading
   `.env` itself; only build repositories you trust.
 - Rotation: there is no automatic re-wrap. Sealed data under the old key becomes unreadable
-  when the env var changes — stores quarantined as `.corrupt-*` by `load()` and audit lines
-  skipped. To rotate deliberately: unset the old switch, let/put each store back to plaintext
-  (or export it), set the new key, and re-save each store through the normal write path.
+  when the env var changes: `load()` and `save()` refuse to touch the stores (see Fallback
+  behavior) and audit lines are skipped. To rotate deliberately: with the old key, export each
+  store to plaintext JSON, set the new key, delete `data/inf512-keycheck`, and re-save each
+  store through the normal write path.
   Rotation invalidates generated secret files too: delete `.1mind-token` /
   `gateway-token`; both regenerate on next start (new sealed form).
 
@@ -71,5 +72,12 @@ so a record's name or an audit line's timestamp is bound into its authentication
 
 Without `INF512_MASTER_KEY` nothing changes: all stores, the audit log and secret files stay
 plaintext, and one warning is logged (`[inf512] ... INF512_MASTER_KEY is not set ...`).
+A store that is already sealed is never treated as damaged just because the key is missing:
+`load()` throws, naming the file and `INF512_MASTER_KEY`, and leaves it untouched (1MIND will
+not start if `settings.json` is one of them). Put the key back to recover.
+A wrong key is handled the same way as a missing one. `data/inf512-keycheck` is a known value
+sealed with the installation's key (written on the first successful save or load of a sealed
+store); when it does not open, `load()` and `save()` throw and leave the files untouched.
+An installation that has not written it yet cannot tell a wrong key from damage.
 A tampered sealed file fails closed: `load()` quarantines it (`.corrupt-*`) instead of
 trusting or rewriting it, and unreadable audit lines are skipped individually.

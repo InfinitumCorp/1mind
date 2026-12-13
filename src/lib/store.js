@@ -17,11 +17,19 @@ export function load(name, fallback) {
     return structuredClone(fallback);
   }
   const m = masterKey();
+  // A sealed store without its key is not damage. Quarantining it would let the next save put the
+  // fallback in its place, and restoring the key would not bring the records back.
+  if (!m && sealedText(text)) {
+    throw new Error(`${name}.json is encrypted and INF512_MASTER_KEY is not set; restore the key (the file was left untouched)`);
+  }
   if (m && text.trim() && !text.trimStart().startsWith("{") && !text.trimStart().startsWith("[")) {
     // Sealed (base64) store: open it. Any other shape falls through to JSON.parse.
     try {
       text = open512(m, "records", name, text);
+      markKey(m);
     } catch (e) {
+      // Another key is not damage either: leave the file for the right one.
+      if (sealedText(text) && keyState(m) === "wrong") throw wrongKey(`${name}.json`);
       console.error(`[store] ${name}.json failed inf512 authentication (${e.message}); treating as lost`);
       quarantine(f, name);
       return structuredClone(fallback);
@@ -44,13 +52,47 @@ function quarantine(f, name) {
   console.error(`[store] ${name}.json was unreadable; moved to ${path.basename(bad)} and starting fresh`);
 }
 
+// A known value sealed with the installation's key, so another key can be told from a damaged store.
+const KEY_CHECK = path.join(DATA, "inf512-keycheck");
+
+/** "ok" | "wrong" | "none" (not written yet, or itself unreadable). */
+function keyState(m) {
+  let text;
+  try {
+    text = fs.readFileSync(KEY_CHECK, "utf8");
+  } catch (e) {
+    if (e.code === "ENOENT") return "none";
+    throw e;
+  }
+  if (!sealedText(text)) return "none";
+  try {
+    open512(m, "records", "_keycheck", text);
+    return "ok";
+  } catch {
+    return "wrong";
+  }
+}
+
+function markKey(m) {
+  if (keyState(m) === "none") writeAtomic(KEY_CHECK, seal512(m, "records", "_keycheck", "1mind"));
+}
+
+const wrongKey = (file) => new Error(
+  `INF512_MASTER_KEY is not the key this data directory was sealed with; restore it (${file} was left untouched)`);
+
 export function save(name, value) {
   const f = path.join(DATA, name + ".json");
   const m = masterKey();
+  if (m && keyState(m) === "wrong") throw wrongKey(`${name}.json`);
   // Whole-file envelope: legacy plaintext files migrate here on their next save.
   const body = m
     ? seal512(m, "records", name, JSON.stringify(value, null, 2))
     : JSON.stringify(value, null, 2);
+  writeAtomic(f, body);
+  if (m) markKey(m);
+}
+
+function writeAtomic(f, body) {
   const tmp = f + ".tmp";
   const fd = fs.openSync(tmp, "w");
   try {
