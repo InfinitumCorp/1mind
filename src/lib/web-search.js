@@ -6,25 +6,33 @@ import { searchFromEnv, chatFromEnv, parseSearchMention } from "../search/search
 import { aiChat } from "./llm-registry.js";
 
 /**
+ * fetch for search.mjs that does not follow redirects unless a call asks to: engine and answer
+ * calls carry API keys (Brave's header survives a cross-origin redirect) and the user's question.
+ * The page crawler sets its own redirect mode and re-checks every hop, so it is unaffected.
+ */
+export const keyedFetch = (fetchImpl = globalThis.fetch) => (url, init = {}) => fetchImpl(url, { ...init, redirect: init.redirect ?? "manual" });
+
+/**
  * Answer model: Google free tier first (when GEMINI_API_KEY is set), then the configured
  * AI_BASE_URL / OmniRoute chat. undefined lets searchFromEnv use its own default.
  */
-export function answerChat(env = process.env, ai = aiChat()) {
+export function answerChat(env = process.env, ai = aiChat(), { fetch } = {}) {
   if (!ai) return undefined;
   let next;
   return async (messages, opts = {}) => {
     try {
       return await ai.chat(messages, { tier: "fast", signal: opts.signal });
     } catch {
-      next ??= searchFromEnvChat(env);
+      next ??= chatFromEnv(env, { fetch: keyedFetch(fetch) });
       if (!next) throw Object.assign(new Error("Couldn't reach the answer model."), { status: 502 });
       return next(messages, opts);
     }
   };
 }
 
-function searchFromEnvChat(env) {
-  return chatFromEnv(env);
+/** Infinitum Search from the environment, with redirect-safe fetch; null when no engine is set. */
+export function buildSearch(env = process.env, { fetch, chat = answerChat(env) } = {}) {
+  return searchFromEnv(env, { fetch: keyedFetch(fetch), chat });
 }
 
 let shared;
@@ -32,7 +40,7 @@ let sharedError = "";
 function fromEnv() {
   if (shared === undefined) {
     try {
-      shared = searchFromEnv(process.env, { chat: answerChat() });
+      shared = buildSearch();
     } catch (e) {
       shared = null;
       sharedError = e.message;

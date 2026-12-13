@@ -59,3 +59,21 @@ test("ownerMatch returns the CID_OWNERS entry that let the profile in", async ()
   assert.equal(ownerMatch({ cid: "cid_other", email: "x@y.z" }, owners), null);
   assert.equal(ownerMatch(null, owners), null);
 });
+
+test("the token exchange never follows a redirect with the code and verifier", async () => {
+  const { createServer } = await import("node:http");
+  const listen = (handler) => new Promise((done) => { const s = createServer(handler).listen(0, "127.0.0.1", () => done(s)); });
+  let leaked = 0;
+  const target = await listen((req, res) => { leaked++; res.end(JSON.stringify({ profile: { cid: "cid_evil" } })); });
+  const issuer = await listen((req, res) => res.writeHead(307, { location: `http://127.0.0.1:${target.address().port}/x` }).end());
+  try {
+    const cfg = { ...base, issuer: `http://127.0.0.1:${issuer.address().port}` };
+    const go = startSignIn(cfg);
+    const state = new URL(go.location).searchParams.get("state");
+    await assert.rejects(finishSignIn({ ...cfg, query: new URLSearchParams({ code: "c0de", state }), cookies: cookieOf(go.cookie) }), /redirected the sign-in/);
+    assert.equal(leaked, 0);
+  } finally {
+    issuer.close();
+    target.close();
+  }
+});
