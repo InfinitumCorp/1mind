@@ -72,3 +72,45 @@ test("a sealed store with no master key is left in place, never replaced by the 
     fs.rmSync(f, { force: true });
   }
 });
+
+test("a wrong master key leaves sealed stores in place; damage under the right key is still quarantined", () => {
+  const saved = process.env.INF512_MASTER_KEY;
+  const right = crypto.randomBytes(64).toString("hex");
+  const check = path.join(DATA, "inf512-keycheck");
+  const f = path.join(DATA, "_t_wrongkey.json");
+  const quarantined = () => fs.readdirSync(DATA).filter((n) => n.startsWith("_t_wrongkey.json.corrupt-"));
+  const hadCheck = fs.existsSync(check) ? fs.readFileSync(check) : null;
+  fs.rmSync(check, { force: true });
+  try {
+    process.env.INF512_MASTER_KEY = right;
+    save("_t_wrongkey", { keep: true });
+    const sealed = fs.readFileSync(f, "utf8");
+
+    process.env.INF512_MASTER_KEY = crypto.randomBytes(64).toString("hex");
+    assert.throws(() => load("_t_wrongkey", {}), /not the key.*_t_wrongkey\.json was left untouched/);
+    assert.throws(() => save("_t_wrongkey", {}), /not the key/);
+    assert.equal(fs.readFileSync(f, "utf8"), sealed);
+    assert.deepEqual(quarantined(), []);
+
+    process.env.INF512_MASTER_KEY = right;
+    assert.deepEqual(load("_t_wrongkey", null), { keep: true });
+
+    // An installation sealed before the check file existed gets it on its first successful load.
+    fs.rmSync(check);
+    load("_t_wrongkey", null);
+    assert.equal(fs.existsSync(check), true);
+
+    const bytes = Buffer.from(sealed, "base64");
+    bytes[bytes.length - 1] ^= 1;
+    fs.writeFileSync(f, bytes.toString("base64"));
+    assert.deepEqual(load("_t_wrongkey", []), []);
+    assert.equal(quarantined().length, 1);
+  } finally {
+    if (saved === undefined) delete process.env.INF512_MASTER_KEY;
+    else process.env.INF512_MASTER_KEY = saved;
+    for (const n of quarantined()) fs.rmSync(path.join(DATA, n));
+    fs.rmSync(f, { force: true });
+    fs.rmSync(check, { force: true });
+    if (hadCheck) fs.writeFileSync(check, hadCheck);
+  }
+});

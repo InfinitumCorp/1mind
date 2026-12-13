@@ -1,6 +1,7 @@
 // Boots the real server.js on ephemeral ports and exercises endpoints over HTTP:
 // auth gate, CSRF gate, body parsing, error statuses (fixes committed this sweep),
 // and a full mock Conjure run -> zip download, which unit tests never covered end-to-end.
+import { masterKey, open as openSealed } from "../src/lib/inf512.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -216,7 +217,12 @@ test("the running server gates, parses, and reports errors per contract", async 
     assert.ok(rDone?.status === "ok", `refine job: ${JSON.stringify(rDone?.result)}`);
 
     // The audit file says who did each thing, a job's end included. The console's view is unchanged.
-    const records = fs.readFileSync(path.join(dataDir, "audit.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    const records = fs.readFileSync(path.join(dataDir, "audit.jsonl"), "utf8").trim().split("\n").map((l) => {
+      if (l.startsWith("{")) return JSON.parse(l);
+      // With INF512_MASTER_KEY set each line is "<ts>|<envelope>"; see src/lib/store.js.
+      const bar = l.indexOf("|");
+      return JSON.parse(openSealed(masterKey(), "audit", l.slice(0, bar), l.slice(bar + 1)));
+    });
     for (const action of ["scope.add", "scope.remove", "job.start", "job.end", "conjure.download"]) {
       const mine = records.filter((r) => r.action === action);
       assert.ok(mine.length && mine.every((r) => r.by === "cid_ada"), action);
