@@ -81,3 +81,33 @@ test("a long reply without newlines is logged in pieces with nothing lost", () =
   assert.equal(pieces.join(""), long);
   assert.ok(pieces.every((p) => p.length <= 1000 && p.isWellFormed()));
 });
+
+test("a passing verification says so with the number of checks", () => {
+  const { lines, log } = collect();
+  conjureEvents(log)({ type: "verify", report: { ok: true, results: [{ file: "index.html", check: "html", ok: true, detail: "" }] } });
+  assert.deepEqual(lines, [{ l: "[verify] passed (1 check)", level: "info" }]);
+});
+
+test("a failed verification lists each failed check on one warn line", () => {
+  const { lines, log } = collect();
+  const results = [
+    { file: "index.html", check: "html", ok: true, detail: "" },
+    { file: "app.js", check: "js-syntax", ok: false, detail: "app.js:1\nlet = ;\nSyntaxError: nope" },
+    { file: "a.css", check: "exists", ok: false },
+  ];
+  conjureEvents(log)({ type: "verify", report: { ok: false, results } });
+  assert.deepEqual(lines, [
+    { l: "[verify] failed (2 of 3 checks)", level: "warn" },
+    { l: "⚠ app.js [js-syntax]: app.js:1 let = ; SyntaxError: nope", level: "warn" },
+    { l: "⚠ a.css [exists]: failed", level: "warn" },
+  ]);
+});
+
+test("a verification with many failures is capped and counts the rest", () => {
+  const { lines, log } = collect();
+  const results = Array.from({ length: 25 }, (_, i) => ({ file: `${i}.js`, check: "js-syntax", ok: false, detail: "x".repeat(900) }));
+  conjureEvents(log)({ type: "verify", report: { ok: false, results } });
+  assert.equal(lines.length, 22);
+  assert.ok(lines.every((x) => x.level === "warn" && x.l.length < 600));
+  assert.equal(lines.at(-1).l, "⚠ 5 more failed checks not listed");
+});
