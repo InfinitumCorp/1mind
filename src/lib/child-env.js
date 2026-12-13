@@ -17,14 +17,55 @@ export function withoutSecrets(env = process.env) {
 
 /**
  * A build runs the repo's dependencies, which can write into the checkout's .git, so git calls
- * on a workspace mirror skip hooks and fsmonitor commands.
+ * on a workspace mirror skip the hooks and commands planted there.
  */
-const MIRROR_GIT_CONFIG = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"];
+const MIRROR_GIT_CONFIG = ["core.hooksPath=/dev/null", "core.fsmonitor=false", "protocol.ext.allow=never", "gc.auto=0", "maintenance.auto=false",
+  "fetch.recurseSubmodules=false", "submodule.recurse=false", "diff.ignoreSubmodules=all"].flatMap((c) => ["-c", c]);
+
+const HELPER = /^credential\.(.*\.)?helper$/s;
+
+/** `-c` overrides that switch off the commands a mirror's own config names. */
+async function plantedOverrides(run, dir, opts) {
+  // Listing config runs nothing. Records are "scope\0key\nvalue\0".
+  const { stdout } = await run("git", ["-C", dir, "config", "--list", "--includes", "--show-scope", "-z"], { ...opts, capture: true, quiet: true, allowFail: false });
+  const parts = stdout.split("\0");
+  const trusted = [];
+  const local = [];
+  for (let i = 0; i + 1 < parts.length; i += 2) {
+    const nl = parts[i + 1].indexOf("\n");
+    const entry = nl < 0 ? [parts[i + 1], "true"] : [parts[i + 1].slice(0, nl), parts[i + 1].slice(nl + 1)];
+    if (parts[i] === "local" || parts[i] === "worktree") local.push(entry);
+    else if (parts[i] === "system" || parts[i] === "global") trusted.push(entry);
+  }
+  const set = new Map();
+  let resetHelpers = false;
+  for (const [key] of local) {
+    const filter = /^(filter\..*)\.(clean|smudge|process|required)$/s.exec(key);
+    if (filter) {
+      for (const v of ["clean", "smudge", "process"]) set.set(`${filter[1]}.${v}`, "");
+      set.set(`${filter[1]}.required`, "false");
+    } else if (HELPER.test(key)) resetHelpers = true;
+    else if (key === "core.sshcommand") set.set(key, "ssh");
+    else if (key === "core.askpass") set.set(key, "");
+    else if (key === "core.alternaterefscommand") set.set(key, "true");
+    else if (/^gpg\.(.*\.)?program$/s.test(key)) set.set(key, "false");
+    // git keeps the first value of these, so no override can replace them.
+    else if (key === "core.gitproxy" || /^remote\..*\.uploadpack$/s.test(key)) throw new Error(`refusing to run git: ${dir}/.git/config sets ${key}; remove it`);
+  }
+  const overrides = [...set];
+  // An empty helper clears the list, the machine's own helpers included, so those are added back.
+  if (resetHelpers) overrides.push(["credential.helper", ""], ...trusted.filter(([key]) => HELPER.test(key)));
+  // `-c` splits at the first "=".
+  const bad = overrides.find(([key]) => key.includes("="));
+  if (bad) throw new Error(`refusing to run git: cannot override ${bad[0]} set in ${dir}/.git/config; remove it`);
+  return overrides.flatMap(([key, value]) => ["-c", `${key}=${value}`]);
+}
 
 /**
- * Runs git on a workspace mirror through `run` (jobs.js exec or ctx.exec). Filters and other
- * commands a planted .git/config can still name get none of 1MIND's secrets.
+ * Runs git on a workspace mirror through `run` (jobs.js exec or ctx.exec). Whatever it still
+ * starts gets none of 1MIND's secrets.
  */
-export function mirrorGit(run, dir, args, opts = {}) {
-  return run("git", [...MIRROR_GIT_CONFIG, "-C", dir, ...args], { ...opts, env: { ...opts.env, ...withoutSecrets() } });
+export async function mirrorGit(run, dir, args, opts = {}) {
+  const safe = { ...opts, env: { ...opts.env, ...withoutSecrets() } };
+  return run("git", [...MIRROR_GIT_CONFIG, ...(await plantedOverrides(run, dir, safe)), "-C", dir, ...args], safe);
 }

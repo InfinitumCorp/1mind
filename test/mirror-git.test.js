@@ -10,10 +10,11 @@ import { execFileSync } from "node:child_process";
 process.env.ONEMIND_GH_OWNER = "test-owner";
 const { pullRepo, repoDir } = await import("../src/lib/github.js");
 const { exec } = await import("../src/lib/jobs.js");
+const { mirrorGit } = await import("../src/lib/child-env.js");
 
 const git = (cwd, ...args) => execFileSync("git", ["-C", cwd, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
 
-test("a pull runs no planted hook or fsmonitor, and planted filters get no secrets", { skip: process.platform === "win32" && "POSIX shell scripts" }, async (t) => {
+test("a pull runs no planted hook, fsmonitor or filter", { skip: process.platform === "win32" && "POSIX shell scripts" }, async (t) => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "1mind-mirror-"));
   const name = `mirror-git-test-${process.pid}`;
   const dir = repoDir(name);
@@ -45,17 +46,56 @@ test("a pull runs no planted hook or fsmonitor, and planted filters get no secre
   script(path.join(hooks, "post-merge"), `echo post-merge >> '${ran}'`);
   script(path.join(tmp, "monitor"), `echo fsmonitor >> '${ran}'`);
   git(dir, "config", "core.fsmonitor", path.join(tmp, "monitor"));
-  // Filters can't be switched off from the command line; they must at least run without secrets.
+  // A filter named by the local config, one reached through include.path included.
   script(path.join(tmp, "clean"), `echo "key=$ANTHROPIC_API_KEY" >> '${seen}'\ncat`);
   git(dir, "config", "filter.planted.clean", path.join(tmp, "clean"));
+  git(dir, "config", "filter.planted.required", "true");
+  fs.writeFileSync(path.join(dir, ".git", "extra"), `[filter "inc.luded"]\n\tclean = ${path.join(tmp, "clean")}\n`);
+  git(dir, "config", "include.path", "extra");
   fs.mkdirSync(path.join(dir, ".git", "info"), { recursive: true });
-  fs.writeFileSync(path.join(dir, ".git", "info", "attributes"), "a.txt filter=planted\n");
+  fs.writeFileSync(path.join(dir, ".git", "info", "attributes"), "a.txt filter=planted\nc.txt filter=inc.luded\n");
   fs.writeFileSync(path.join(dir, "a.txt"), "changed\n"); // dirty, so status and stash read it
+  fs.writeFileSync(path.join(dir, "c.txt"), "new\n");
 
   const r = await pullRepo(name, { exec });
 
   assert.match(r.head, /two/);
   assert.equal(fs.existsSync(ran), false, fs.existsSync(ran) ? fs.readFileSync(ran, "utf8") : "");
-  assert.match(fs.readFileSync(seen, "utf8"), /^key=$/m);
-  assert.doesNotMatch(fs.readFileSync(seen, "utf8"), /planted-test-value/);
+  assert.equal(fs.existsSync(seen), false);
+});
+
+test("git on a mirror ignores a planted credential helper and ssh command but keeps the machine's helper", { skip: process.platform === "win32" && "POSIX shell scripts" }, async (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "1mind-mirror-cfg-"));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const dir = path.join(tmp, "repo");
+  execFileSync("git", ["init", "-q", dir], { stdio: "ignore" });
+  const ran = path.join(tmp, "ran");
+  const script = (name, body) => {
+    fs.writeFileSync(path.join(tmp, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+    return path.join(tmp, name);
+  };
+  const machine = script("machine", "echo username=machine; echo password=machine");
+  const planted = script("planted", `echo planted >> '${ran}'`);
+  const global = path.join(tmp, "gitconfig");
+  fs.writeFileSync(global, `[credential]\n\thelper = ${machine}\n[alias]\n\tfill-test = "!printf 'protocol=https\\\\nhost=example.invalid\\\\n\\\\n' | git credential fill"\n`);
+  const env = { GIT_CONFIG_GLOBAL: global, GIT_CONFIG_NOSYSTEM: "1" };
+  git(dir, "config", "credential.helper", planted);
+  git(dir, "config", "credential.https://example.invalid.helper", planted);
+  git(dir, "config", "core.sshCommand", planted);
+
+  // `git credential fill` asks the helpers exactly as a fetch over https would.
+  const filled = await mirrorGit(exec, dir, ["fill-test"], { env, capture: true, quiet: true });
+  assert.match(filled.stdout, /^password=machine$/m);
+
+  const ssh = await mirrorGit(exec, dir, ["ls-remote", "ssh://example.invalid/x.git"], { env: { ...env, GIT_SSH_COMMAND: undefined, GIT_SSH: undefined }, capture: true, quiet: true, allowFail: true });
+  assert.notEqual(ssh.code, 0);
+  assert.equal(fs.existsSync(ran), false);
+});
+
+test("git on a mirror refuses a planted upload-pack command", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "1mind-mirror-up-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  execFileSync("git", ["init", "-q", dir], { stdio: "ignore" });
+  git(dir, "config", "remote.origin.uploadpack", "planted");
+  await assert.rejects(mirrorGit(exec, dir, ["status"], { capture: true, quiet: true }), /remote\.origin\.uploadpack/);
 });
