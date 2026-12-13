@@ -70,7 +70,7 @@ The **OPENCLAW** view (key 6) runs an [OpenClaw](https://github.com/openclaw/ope
 
 - `install.sh`: run on the VM with `sudo bash deploy/russia/install.sh <branch>`. It is idempotent: it creates the `onemind` user, installs git, gh and python3, clones to `/opt/1mind`, runs `npm ci`, creates `/etc/1mind/env` with a random cookie secret, installs the systemd unit, gets a Let's Encrypt certificate (webroot `/var/www/acme`) and enables nginx.
 - `1mind.service`: sandboxed systemd unit, bound to 127.0.0.1:4400 (preview on :4401). It trusts `X-Real-IP` only from the local nginx.
-- `nginx-1mind.conf` + `1mind-proxy.conf`: TLS, HSTS, noindex, and rate limits on `/auth/` and the API. The preview host is GET-only.
+- `nginx-1mind.conf` + `1mind-proxy.conf`: TLS, HSTS, noindex, and rate limits on `/auth/` and the API. The preview host is GET-only and has no sign-in: anyone who knows a deliverable's folder name can open its files, except the engine's `conjure.json` manifest and run transcript.
 - `env.example`: the template for `/etc/1mind/env`. Set `CID_OWNERS` there; never commit the real file, and never add `ANTHROPIC_API_KEY` on a server in Russia (Conjure runs on its mock).
 
 After the first install, sign GitHub in once as the service user: `sudo -u onemind -H gh auth login`, then `sudo systemctl restart 1mind`. Sign-in needs `https://1mind-ru.infinitumcorporation.ai` on the `1mind` client's origins in infinitum-nexus `packages/cid/src/id-clients.ts`.

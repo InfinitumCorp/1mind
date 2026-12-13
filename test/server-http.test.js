@@ -263,14 +263,16 @@ test("an unparseable request target is a 400, not a crash", async () => {
   }
 });
 
-test("the preview origin serves deliverables with runnable types and hides the transcript", async () => {
+test("the preview origin serves deliverables with runnable types and hides the engine's own files", async () => {
   const dir = `preview-test-${process.pid}`;
   const root = path.join(ROOT, "workspace", "conjured", dir);
   fs.mkdirSync(path.join(root, "sub"), { recursive: true });
   fs.writeFileSync(path.join(root, "index.html"), "<p>hi</p>");
   fs.writeFileSync(path.join(root, "app.mjs"), "export default 1;");
   fs.writeFileSync(path.join(root, "transcript.jsonl"), "{}");
+  fs.writeFileSync(path.join(root, "conjure.json"), '{"intent":"internal"}');
   fs.writeFileSync(path.join(root, "sub", "index.html"), "<p>sub</p>");
+  fs.writeFileSync(path.join(root, "sub", "conjure.json"), "{}");
   const { previewPort, stop } = await bootServer();
   const get = (p) => fetch(`http://127.0.0.1:${previewPort}${p}`, { redirect: "manual" });
   try {
@@ -281,9 +283,11 @@ test("the preview origin serves deliverables with runnable types and hides the t
     }
     assert.equal((await get(`/${dir}/`)).status, 200);
     assert.equal((await get(`/${dir}/app.mjs`)).headers.get("content-type"), "text/javascript");
-    for (const hidden of ["transcript.jsonl", "Transcript.JSONL", "transcript.jsonl.", "sub/../transcript.jsonl"]) {
+    for (const hidden of ["transcript.jsonl", "Transcript.JSONL", "transcript.jsonl.", "sub/../transcript.jsonl", "conjure.json", "Conjure.JSON", "conjure.json.", "sub/../conjure.json", "%63onjure.json"]) {
       assert.equal((await get(`/${dir}/${hidden}`)).status, 404, hidden);
     }
+    // Only the manifest at the deliverable's root is the engine's; deeper files are the app's.
+    assert.equal((await get(`/${dir}/sub/conjure.json`)).status, 200);
     const slash = await get(`/${dir}/sub?x=1`);
     assert.equal(slash.status, 301);
     assert.equal(slash.headers.get("location"), `/${dir}/sub/?x=1`);

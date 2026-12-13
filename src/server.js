@@ -493,9 +493,11 @@ const preview = http.createServer(async (req, res) => {
   }
   let f = path.resolve(CONJURED_DIR, rel);
   if (!f.startsWith(CONJURED_DIR + path.sep)) return res.writeHead(403).end();
-  // The run transcript is an internal log (it stays out of the zip too) and this origin has no
-  // sign-in. Compare the way NTFS opens names: any case, trailing dots and spaces ignored.
-  if (path.basename(f).toLowerCase().replace(/[. ]+$/, "") === "transcript.jsonl" || rel.includes(":")) return res.writeHead(404).end("not found");
+  // This origin has no sign-in, so the engine's own files stay off it: the run transcript at any
+  // depth, and the manifest (request, plan, change history, cost) at a deliverable's root.
+  // Compare the way NTFS opens names: any case, trailing dots and spaces ignored.
+  const names = path.relative(CONJURED_DIR, f).split(path.sep).map((n) => n.toLowerCase().replace(/[. ]+$/, ""));
+  if (names.at(-1) === "transcript.jsonl" || (names.length === 2 && names[1] === "conjure.json") || rel.includes(":")) return res.writeHead(404).end("not found");
   try {
     if ((await fsp.stat(f)).isDirectory()) {
       // Without the slash the page's relative links would resolve one level up.
