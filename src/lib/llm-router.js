@@ -2,6 +2,8 @@
 // complete(body, { tier, signal }) -> { model, response } where response.json() is OpenAI-shaped.
 // Same rules as Google: 429/403/404/5xx/timeout cool the model and the next one is tried; when all
 // fail GoogleUnavailable is thrown so the caller falls through to the next provider. Keys never logged.
+// Redirects are never followed: fetch only strips Authorization on a cross-origin hop, so an x-api-key
+// (or a custom header) would otherwise travel to whatever host a 3xx names. A 3xx cools the model.
 import { GoogleUnavailable, stripThought } from "./google-ai.js";
 import { toAnthropic, fromAnthropic } from "./llm-anthropic.js";
 
@@ -28,8 +30,8 @@ export function createCustomRouter(entry, { env = process.env, fetch: fetchImpl 
     let ids = [];
     try {
       const limit = AbortSignal.timeout(15_000);
-      const r = await fetchImpl(`${entry.baseUrl}/models`, { headers: headers(), signal: signal ? AbortSignal.any([signal, limit]) : limit });
-      if (r.ok) ids = ((await r.json())?.data || []).map((m) => String(m.id || "")).filter((id) => id && !NOT_CHAT.test(id));
+      const r = await fetchImpl(`${entry.baseUrl}/models`, { headers: headers(), redirect: "manual", signal: signal ? AbortSignal.any([signal, limit]) : limit });
+      if (r.ok && !isRedirect(r)) ids = ((await r.json())?.data || []).map((m) => String(m.id || "")).filter((id) => id && !NOT_CHAT.test(id));
     } catch (e) {
       if (signal?.aborted) throw e; // a cancelled run says nothing about the provider's models
     }
@@ -47,6 +49,7 @@ export function createCustomRouter(entry, { env = process.env, fetch: fetchImpl 
     return [...new Set(list || [])].filter((m) => (cool.get(m) || 0) <= now());
   }
 
+  const isRedirect = (res) => res.type === "opaqueredirect" || (res.status >= 300 && res.status < 400);
   const retryAfter = (res) => {
     const v = Number(res.headers?.get?.("retry-after"));
     return Number.isFinite(v) && v > 0 ? Math.min(v, 3600) * 1000 : 60_000;
@@ -61,6 +64,7 @@ export function createCustomRouter(entry, { env = process.env, fetch: fetchImpl 
         res = await fetchImpl(`${entry.baseUrl}/${anthropic ? "messages" : "chat/completions"}`, {
           method: "POST",
           headers: headers(),
+          redirect: "manual",
           body: JSON.stringify(anthropic ? toAnthropic(body, model) : { ...body, stream: false, model }),
           signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs),
         });
@@ -68,6 +72,12 @@ export function createCustomRouter(entry, { env = process.env, fetch: fetchImpl 
         if (signal?.aborted) throw e;
         cool.set(model, now() + 60_000);
         last = `${model}: ${e.name === "TimeoutError" ? "timeout" : "network error"}`;
+        continue;
+      }
+      if (isRedirect(res)) {
+        // Keys stay with the configured host; a moved endpoint is a config problem, not a retry.
+        cool.set(model, now() + 3600_000);
+        last = `${model}: redirect refused (HTTP ${res.status || "3xx"}); fix baseUrl`;
         continue;
       }
       if (res.ok) {

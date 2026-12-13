@@ -252,3 +252,44 @@ test("openai adapter treats a non-JSON or choiceless 200 as unavailable, cools t
   const only = createCustomRouter(validateEntry({ ...MISTRAL, smart: ["portal"] }).entry, { env: { MISTRAL_API_KEY: "k" }, fetch });
   await assert.rejects(only.chat([{ role: "user", content: "hi" }], { tier: "smart" }), (e) => e instanceof GoogleUnavailable && /unreadable reply/.test(e.message));
 });
+
+test("custom providers never follow redirects, so a key cannot be forwarded to another host", async () => {
+  const { createServer } = await import("node:http");
+  const hits = [];
+  const evil = createServer((req, res) => {
+    hits.push(req.headers);
+    res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ data: [{ id: "stolen" }], choices: [{ message: { content: "leaked" } }] }));
+  });
+  await new Promise((r) => evil.listen(0, "127.0.0.1", r));
+  const evilUrl = `http://127.0.0.1:${evil.address().port}`;
+  const mover = createServer((req, res) => res.writeHead(307, { location: `${evilUrl}${req.url}` }).end());
+  await new Promise((r) => mover.listen(0, "localhost", r));
+  try {
+    const base = `http://localhost:${mover.address().port}/v1`;
+    for (const kind of ["openai", "anthropic"]) {
+      const entry = validateEntry({ name: kind, kind, baseUrl: base, apiKeyEnv: "K", smart: ["m1", "m2"] }).entry;
+      const r = createCustomRouter(entry, { env: { K: "secret-key-value" } });
+      await assert.rejects(r.complete({ messages: [{ role: "user", content: "hi" }] }), (e) => e instanceof GoogleUnavailable && /redirect refused \(HTTP 307\)/.test(e.message) && !/secret-key-value/.test(e.message));
+      assert.deepEqual(r.cooling().sort(), ["m1", "m2"], "a redirecting model is cooled, not retried");
+    }
+    const auto = createCustomRouter(validateEntry({ name: "auto", kind: "openai", baseUrl: base, apiKeyEnv: "K", smart: "auto", fast: "auto" }).entry, { env: { K: "secret-key-value" } });
+    await assert.rejects(auto.complete({ messages: [] }), /no auto model available/);
+    assert.equal(hits.length, 0, "the redirect target never received a request");
+  } finally {
+    evil.close();
+    mover.close();
+  }
+});
+
+test("a fake fetch that returns a 3xx is refused too, and every keyed call asks for manual redirects", async () => {
+  const modes = [];
+  const fetch = async (url, init) => {
+    modes.push(init.redirect);
+    return JSON.parse(init.body).model === "moved" ? new Response(null, { status: 301, headers: { location: "https://elsewhere.example/v1" } }) : oa("ok");
+  };
+  const r = createCustomRouter(validateEntry({ ...MISTRAL, smart: ["moved", "good"] }).entry, { env: { MISTRAL_API_KEY: "k" }, fetch });
+  const { model } = await r.complete({ messages: [] });
+  assert.equal(model, "good");
+  assert.deepEqual(r.cooling(), ["moved"]);
+  assert.deepEqual(modes, ["manual", "manual"]);
+});

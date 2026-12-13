@@ -174,3 +174,38 @@ test("a file broken after a passing finish in the same turn is not delivered as 
   const r = await conjure({ intent: "x", provider, outDir });
   assert.equal(r.verification.ok, false);
 });
+
+test("a reply cut off mid-stream is reported as a warning before the error", async () => {
+  const events = [];
+  const provider = {
+    name: "flaky",
+    model: "flaky",
+    turn: async ({ jsonSchema, onText, phase }) => {
+      if (jsonSchema) return { content: [{ type: "text", text: JSON.stringify(PLAN) }], stop_reason: "end_turn" };
+      onText?.("Writing the fi", phase);
+      throw new Error("connection reset");
+    },
+  };
+  await assert.rejects(conjure({ intent: "x", provider, outDir: await tmp(), onEvent: (e) => events.push(e) }), /connection reset/);
+  const warning = events.find((e) => e.type === "warning");
+  assert.ok(warning, "expected a warning event");
+  assert.equal(warning.phase, "forge");
+  assert.match(warning.message, /cut off mid-stream: connection reset/);
+  const types = events.map((e) => e.type);
+  assert.ok(types.indexOf("warning") < types.indexOf("error"));
+});
+
+test("a failure before any text streams does not claim the reply was cut off", async () => {
+  const events = [];
+  const provider = {
+    name: "down",
+    model: "down",
+    turn: async ({ jsonSchema }) => {
+      if (jsonSchema) return { content: [{ type: "text", text: JSON.stringify(PLAN) }], stop_reason: "end_turn" };
+      throw new Error("service unavailable");
+    },
+  };
+  await assert.rejects(conjure({ intent: "x", provider, outDir: await tmp(), onEvent: (e) => events.push(e) }), /service unavailable/);
+  assert.equal(events.filter((e) => e.type === "warning").length, 0);
+  assert.equal(events.at(-1).type, "error");
+});
