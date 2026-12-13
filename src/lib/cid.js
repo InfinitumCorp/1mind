@@ -90,10 +90,14 @@ export async function finishSignIn({ issuer, clientId, redirectUri, secret, quer
       method: "POST",
       headers: { "content-type": "application/json", accept: "application/json" },
       body: JSON.stringify({ code, code_verifier: pending.verifier, client_id: clientId, redirect_uri: redirectUri }),
+      redirect: "manual", // a 307 would replay the code and PKCE verifier to another address
       signal: AbortSignal.timeout(20000),
     });
   } catch {
     throw new Error("Cumulus ID could not be reached. Please try again.");
+  }
+  if (res.type === "opaqueredirect" || (res.status >= 300 && res.status < 400)) {
+    throw new Error("Cumulus ID redirected the sign-in. CID_ISSUER must point at the issuer itself.");
   }
   const out = await res.json().catch(() => ({}));
   if (!res.ok || !out.profile || !out.profile.cid) throw new Error(out.error || "Cumulus ID did not accept that sign-in.");
