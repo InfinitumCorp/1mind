@@ -147,6 +147,26 @@ test("failover chain: empty chain rejected, cancelled run calls no provider, abo
   assert.equal(fo.name, "up");
 });
 
+test("failover: a provider that already streamed text and then fails is not retried (no duplicate answer)", async () => {
+  const seen = [];
+  const onText = (t) => seen.push(t);
+  const partial = { name: "claude", model: "c", turn: async ({ onText }) => { onText?.("Hel"); throw new GoogleUnavailable("stream dropped"); } };
+  const silent = { name: "claude", model: "c", turn: async ({ onText }) => { onText?.(""); throw new GoogleUnavailable("down"); } };
+  let backupCalls = 0;
+  const backup = { name: "backup", model: "b", turn: async ({ onText }) => { backupCalls++; onText?.("Hello"); return { content: [{ type: "text", text: "Hello" }], stop_reason: "end_turn" }; } };
+  await assert.rejects(new FailoverProvider([partial, backup]).turn({ onText }), GoogleUnavailable);
+  assert.equal(backupCalls, 0);
+  assert.deepEqual(seen, ["Hel"]);
+  seen.length = 0;
+  const fo = new FailoverProvider([silent, backup]);
+  await fo.turn({ onText });
+  assert.equal(fo.name, "backup");
+  assert.deepEqual(seen, ["", "Hello"]);
+  // No onText callback: failover behaviour is unchanged.
+  await new FailoverProvider([partial, backup]).turn({});
+  assert.equal(backupCalls, 2);
+});
+
 test("anthropic adapter sends no temperature and treats a non-Messages 200 as unavailable", async () => {
   assert.equal("temperature" in toAnthropic({ temperature: 0.2, messages: [] }, "claude-x"), false);
   const entry = validateEntry({ name: "claude", kind: "anthropic", baseUrl: "https://api.anthropic.com/v1", apiKeyEnv: "ANT", smart: ["claude-x"] }).entry;
