@@ -85,7 +85,8 @@ export function canFailOver(e) {
 /** Tries each provider in order; one that is unavailable falls through to the next. */
 export class FailoverProvider {
   constructor(providers) {
-    this.providers = providers;
+    if (!Array.isArray(providers) || providers.length === 0) throw new TypeError("FailoverProvider needs at least one provider");
+    this.providers = [...providers];
     this.name = providers[0].name;
     this.model = providers[0].model;
   }
@@ -93,13 +94,15 @@ export class FailoverProvider {
   async turn(args) {
     let lastErr;
     for (const p of this.providers) {
+      // A run already cancelled must not open a request (and spend tokens) on any provider.
+      if (args?.signal?.aborted) throw lastErr ?? new Anthropic.APIUserAbortError();
       try {
         const r = await p.turn(args);
         this.name = p.name;
         this.model = p.model;
         return r;
       } catch (e) {
-        if (!canFailOver(e) || args.signal?.aborted) throw e;
+        if (!canFailOver(e) || args?.signal?.aborted) throw e;
         lastErr = e;
       }
     }
