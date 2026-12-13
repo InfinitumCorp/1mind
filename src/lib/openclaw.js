@@ -194,6 +194,11 @@ function authHeaders(env) {
   return token ? { authorization: `Bearer ${token}` } : {};
 }
 
+// Keyed gateway calls never follow redirects: a 307 would replay the bearer
+// token's request body (the user's message) to wherever the gateway points.
+const isRedirect = (r) => r.type === "opaqueredirect" || (r.status >= 300 && r.status < 400);
+const redirectRefused = (what, r) => new Error(`${what}: redirect refused (HTTP ${r.status || "3xx"}); OPENCLAW_URL must point at the gateway itself`);
+
 async function probe(url, timeoutMs = 3000) {
   try {
     const r = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
@@ -213,7 +218,8 @@ export async function health(env = process.env) {
 /** Agent targets the gateway exposes (openclaw, openclaw/default, openclaw/<agentId>). */
 export async function agents(env = process.env) {
   const s = settings(env);
-  const r = await fetch(`${s.url}/v1/models`, { headers: authHeaders(env), signal: AbortSignal.timeout(15000) });
+  const r = await fetch(`${s.url}/v1/models`, { headers: authHeaders(env), redirect: "manual", signal: AbortSignal.timeout(15000) });
+  if (isRedirect(r)) throw redirectRefused("gateway /v1/models", r);
   if (!r.ok) throw new Error(`gateway /v1/models: HTTP ${r.status}`);
   const j = await r.json();
   return (j.data || []).map((m) => m.id).filter(Boolean);
@@ -234,11 +240,13 @@ export async function chat({ agent = "openclaw/default", message, thread }, env 
     method: "POST",
     headers: { "content-type": "application/json", ...authHeaders(env) },
     body: JSON.stringify({ model: agent, messages: [{ role: "user", content: text }], ...(thread ? { user: `1mind-${thread}` } : {}) }),
+    redirect: "manual",
     signal: AbortSignal.timeout(timeoutMs),
   }).catch((e) => {
     if (e.name === "TimeoutError") throw e;
     throw new Error(`OpenClaw gateway is not reachable at ${s.url}: start it first`);
   });
+  if (isRedirect(r)) throw redirectRefused("OpenClaw", r);
   const j = await r.json().catch(() => ({}));
   if (!r.ok) {
     const msg = j.error?.message || `HTTP ${r.status}`;

@@ -87,6 +87,24 @@ test("bad input is a 400 and a missing provider key points at 1MIND's .env", asy
   }
 });
 
+test("gateway redirects are refused: token and message never reach the redirect target", async () => {
+  let targetHits = 0;
+  const target = http.createServer((_, res) => (targetHits++, res.writeHead(200, { "content-type": "application/json" }).end("{}")));
+  await new Promise((r) => target.listen(0, "127.0.0.1", r));
+  const to = `http://127.0.0.1:${target.address().port}`;
+  const gw = http.createServer((req, res) => res.writeHead(307, { location: `${to}${req.url}` }).end());
+  await new Promise((r) => gw.listen(0, "127.0.0.1", r));
+  const env = { OPENCLAW_URL: `http://127.0.0.1:${gw.address().port}`, OPENCLAW_GATEWAY_TOKEN: "s3cret" };
+  try {
+    await assert.rejects(agents(env), /redirect refused \(HTTP 307\)/);
+    await assert.rejects(chat({ message: "private plan" }, env), /OpenClaw: redirect refused \(HTTP 307\)/);
+    assert.equal(targetHits, 0);
+  } finally {
+    gw.close();
+    target.close();
+  }
+});
+
 test("an unreachable gateway reports down instead of throwing", async () => {
   assert.deepEqual(await health({ OPENCLAW_URL: "http://127.0.0.1:9" }), { live: false, ready: false, liveStatus: null, readyStatus: null });
   await assert.rejects(chat({ message: "hi" }, { OPENCLAW_URL: "http://127.0.0.1:9", OPENCLAW_GATEWAY_TOKEN: "t" }), /not reachable at http:\/\/127\.0\.0\.1:9/);

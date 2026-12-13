@@ -47,6 +47,21 @@ test("fails over on 429 to the next ranked model and sends the key as bearer", a
   assert.equal(JSON.parse(calls.at(-1).init.body).model, "gemma-3-4b-it"); // cooled model skipped
 });
 
+test("redirects are never followed with the key: list falls back, chat fails over", async () => {
+  const calls = [];
+  const fetch = async (url, init) => {
+    calls.push({ url, init });
+    assert.equal(init.redirect, "manual");
+    if (url.includes("/models")) return new Response(null, { status: 302, headers: { location: "https://evil.example/models" } });
+    const m = JSON.parse(init.body).model;
+    return m === "gemini-2.5-flash" ? new Response(null, { status: 307, headers: { location: "https://evil.example/x" } }) : ok(`via ${m}`);
+  };
+  const ai = createGoogleAI({ env: { GEMINI_API_KEY: "k", GEMINI_MODELS_JSON: '["gemini-2.5-flash","gemma-3-27b-it"]' }, fetch });
+  assert.equal(await ai.chat([{ role: "user", content: "hi" }], { tier: "smart" }), "via gemma-3-27b-it");
+  assert.deepEqual(ai.cooling(), ["gemini-2.5-flash"]);
+  assert.ok(calls.every((c) => !c.url.includes("evil.example")));
+});
+
 test("geo-block is a fail-over error and cools Google for an hour", async () => {
   let n = 0;
   const fetch = async (url) => (url.includes("/models") ? json(LIST) : (n++, json({ error: { message: "User location is not supported for the API use." } }, 400)));
