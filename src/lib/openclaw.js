@@ -11,7 +11,7 @@ import crypto from "node:crypto";
 import { spawn } from "node:child_process";
 import { WORKSPACE } from "../config.js";
 import { DEFAULT_MODEL } from "../conjure/providers.js";
-import { withoutSecrets } from "./builder.js";
+import { withoutSecrets } from "./child-env.js";
 import { readSecret, writeSecret } from "./inf512.js";
 
 export const OPENCLAW_VERSION = "2026.11.3";

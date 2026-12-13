@@ -97,6 +97,7 @@ Datasets are the v2fly `geoip.dat` and `dlc.dat` (saved as `geosite.dat`) releas
 - Binds to `127.0.0.1` only. Expose it remotely only behind an authenticated tunnel (e.g. Cloudflare Access / Tailscale).
 - HttpOnly + SameSite=Lax session cookie (Lax so the Cumulus ID redirect can land), Cumulus ID sign-in (PKCE S256) with a signed, expiring session cookie, CSRF header on every state change, strict CSP, no third-party scripts.
 - Child processes never go through a shell except package-manager shims on Windows, whose arguments are allow-listed.
+- Git calls on `workspace/repos` run no hooks or fsmonitor command and get none of 1MIND's secrets, since a build's dependencies can write into a checkout's `.git`. This is not isolation: builds still run as the same user as 1MIND.
 - Secrets found by the sweep are masked in findings.
 
 `npm test` runs the vendored Conjure test suite.

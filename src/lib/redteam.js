@@ -9,7 +9,7 @@ import tls from "node:tls";
 import crypto from "node:crypto";
 import { load, save, audit } from "./store.js";
 import { httpError } from "./http-body.js";
-import { withoutSecrets } from "./builder.js";
+import { withoutSecrets, mirrorGit } from "./child-env.js";
 import { noteGeo } from "./geo.js";
 import { listRepos, repoDir, owner, api, apiAll, validRepo, branchProtection } from "./github.js";
 
@@ -149,7 +149,7 @@ export function secretsIn(rel, text) {
 export async function scanSecrets(repo, { exec, log, signal }) {
   const dir = repoDir(repo);
   if (!fs.existsSync(path.join(dir, ".git"))) throw new Error(`${repo} is not pulled; pull it first`);
-  const { stdout } = await exec("git", ["-C", dir, "ls-files", "-z"], { capture: true, quiet: true });
+  const { stdout } = await mirrorGit(exec, dir, ["ls-files", "-z"], { capture: true, quiet: true });
   const files = stdout.split("\0").filter(Boolean);
   log(`scanning ${files.length} tracked files in ${repo}`);
   const out = [];
