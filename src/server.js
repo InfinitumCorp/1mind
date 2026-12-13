@@ -14,6 +14,7 @@ import { DIVISIONS } from "./lib/products.js";
 import { withNetworkRetry } from "./lib/net.js";
 import * as rt from "./lib/redteam.js";
 import { conjure, refine } from "./conjure/engine.js";
+import { conjureEvents } from "./conjure/job-log.js";
 import { cidConfig, startSignIn, finishSignIn, clearPending, ownerMatch } from "./lib/cid.js";
 import { zipDeliverable } from "./conjure/zip.js";
 import * as oc from "./lib/openclaw.js";
@@ -122,16 +123,6 @@ async function deliverables() {
 }
 
 const conjuredDir = (name) => (typeof name === "string" && /^[\w.-]+$/.test(name) && !name.startsWith(".") ? path.join(CONJURED_DIR, name) : null);
-
-function conjureEvents(log) {
-  return (e) => {
-    if (!e || e.type === "error") return;
-    const { type, workspace, manifest, ...rest } = e;
-    const bits = Object.entries(rest).filter(([, v]) => v !== undefined && typeof v !== "object").map(([k, v]) => `${k}=${String(v).slice(0, 300)}`);
-    log(`[${type}] ${bits.join(" ")}`);
-    if (type === "done" && manifest) log(`verified=${manifest.verification?.ok} files=${manifest.files?.length ?? "?"} cost=$${manifest.costUsd ?? 0}`);
-  };
-}
 
 /* ---------- overview ---------- */
 
