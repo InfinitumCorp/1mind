@@ -149,7 +149,7 @@ export function createGoogleAI({ env = process.env, fetch: fetchImpl = globalThi
     let out;
     try {
       const limit = AbortSignal.timeout(15_000);
-      const r = await fetchImpl(`${BASE}/models?pageSize=200`, { headers: { "x-goog-api-key": key }, signal: signal ? AbortSignal.any([signal, limit]) : limit });
+      const r = await fetchImpl(`${BASE}/models?pageSize=200`, { headers: { "x-goog-api-key": key }, redirect: "manual", signal: signal ? AbortSignal.any([signal, limit]) : limit });
       if (!r.ok) {
         const text = await r.text().catch(() => "");
         if (r.status === 400 && /location is not supported/i.test(text)) hostUntil = now() + GEO_COOLDOWN;
@@ -198,6 +198,7 @@ export function createGoogleAI({ env = process.env, fetch: fetchImpl = globalThi
           method: "POST",
           headers: { "content-type": "application/json", authorization: `Bearer ${key}` },
           body: JSON.stringify({ ...body, model }),
+          redirect: "manual", // the key must never follow a 3xx off Google's host
           signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs),
         });
       } catch (e) {
@@ -207,6 +208,11 @@ export function createGoogleAI({ env = process.env, fetch: fetchImpl = globalThi
         continue;
       }
       if (res.ok) return { model, response: res };
+      if (res.type === "opaqueredirect" || (res.status >= 300 && res.status < 400)) {
+        cool.set(model, now() + 3600_000);
+        last = `${model}: redirect refused (HTTP ${res.status || "3xx"})`;
+        continue;
+      }
       const text = await res.text().catch(() => "");
       last = `${model}: HTTP ${res.status}`;
       if (res.status === 400 && /location is not supported/i.test(text)) {
