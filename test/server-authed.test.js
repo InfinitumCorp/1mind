@@ -239,3 +239,16 @@ test("the deliverable list hands out preview links that open on the preview orig
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("signing out ends that session on the server, not only in the browser", async () => {
+  const mine = cookie({ exp: Math.floor(Date.now() / 1000) + 700 });
+  const other = cookie({ exp: Math.floor(Date.now() / 1000) + 800 });
+  assert.equal((await call("/api/jobs", { c: mine })).status, 200);
+
+  const out = await call("/logout", { c: mine });
+  assert.equal(out.status, 303);
+
+  // A copy of the cookie taken before sign-out is worthless now; other sessions carry on.
+  assert.equal((await call("/api/jobs", { c: mine })).status, 401);
+  assert.equal((await call("/api/jobs", { c: other })).status, 200);
+});

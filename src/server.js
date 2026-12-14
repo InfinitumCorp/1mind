@@ -24,6 +24,7 @@ import { assistRoutes } from "./assist.js";
 import { toWebRequest, sendWebResponse } from "./openclaw/openclaw.mjs";
 import { httpError, readJson } from "./lib/http-body.js";
 import { throughSymlink } from "./lib/symlinks.js";
+import { revokeSession, isRevoked } from "./lib/sessions.js";
 
 // Server-side signing secret for session cookies. People never type it: they sign in with Cumulus ID.
 const SECRET = accessToken();
@@ -48,7 +49,8 @@ const unb64 = (s) => Buffer.from(s, "base64url").toString("utf8");
 // email), so removing that entry from CID_OWNERS ends the session on the next request. It also
 // carries the name and address the Cumulus://ID account bar shows (GET /api/me).
 const sessionFor = (cid, owner, profile = {}) => {
-  const who = {};
+  // `n` keeps two sign-ins in the same second apart, so signing out of one leaves the other.
+  const who = { n: crypto.randomBytes(9).toString("base64url") };
   for (const k of ["name", "username", "email"]) if (typeof profile[k] === "string" && profile[k]) who[k] = profile[k].slice(0, 200);
   const v = `${b64(cid)}.${b64(owner)}.${b64(JSON.stringify(who))}.${Math.floor(Date.now() / 1000) + SESSION_TTL_S}`;
   return `${v}.${sign(v)}`;
@@ -57,10 +59,21 @@ const sessionFor = (cid, owner, profile = {}) => {
 const session = (req) => {
   const [id, owner, who, exp, mac] = String(cookies(req)[COOKIE] || "").split(".");
   if (!id || !owner || !who || !exp || !mac || !safeEqual(mac, sign(`${id}.${owner}.${who}.${exp}`)) || Number(exp) < Date.now() / 1000) return null;
-  if (!CID.owners.includes(unb64(owner))) return null;
+  if (!CID.owners.includes(unb64(owner)) || isRevoked(mac)) return null;
   let profile = {};
   try { profile = JSON.parse(unb64(who)) || {}; } catch { /* signed, so only an old format lands here */ }
-  return { cid: unb64(id), profile };
+  return { cid: unb64(id), profile, mac, exp: Number(exp) };
+};
+/** Ends the request's session on the server too. Only a valid session is recorded, so strangers can't grow the list. */
+const signOut = (req) => {
+  try {
+    const s = session(req);
+    if (!s) return;
+    revokeSession(s.mac, s.exp);
+    actingAs(s.cid, () => audit("auth.logout", { ip: clientIp(req) }));
+  } catch (e) {
+    console.error(`sign-out could not be recorded: ${e.message}`); // the browser's cookie is cleared regardless
+  }
 };
 /** The signed-in Cumulus ID, or null. */
 const sessionCid = (req) => session(req)?.cid ?? null;
@@ -469,7 +482,10 @@ const server = http.createServer(async (req, res) => {
         return res.writeHead(401, { "content-type": "text/html; charset=utf-8", "set-cookie": clearPending(SECURE), ...SEC_HEADERS }).end(LOGIN(e.message));
       }
     }
-    if (url.pathname === "/logout") return res.writeHead(303, { location: "/login", "set-cookie": `${COOKIE}=; Path=/; Max-Age=0` }).end();
+    if (url.pathname === "/logout") {
+      signOut(req);
+      return res.writeHead(303, { location: "/login", "set-cookie": `${COOKIE}=; Path=/; Max-Age=0` }).end();
+    }
     if (url.pathname === "/app.css") return serveStatic(res, "/app.css");
     const cid = sessionCid(req);
     if (!cid) {
