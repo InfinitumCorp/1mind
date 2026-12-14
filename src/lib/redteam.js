@@ -161,6 +161,19 @@ export function secretsIn(rel, text) {
   return out;
 }
 
+/** Larger tracked files are not read. */
+const MAX_SCAN_BYTES = 10_000_000;
+
+/**
+ * A file's bytes as text, or null for a binary file. Windows PowerShell and some editors write
+ * UTF-16, which is full of NUL bytes; its byte-order mark tells it apart from a binary.
+ */
+function asText(buf) {
+  const utf16 = buf[0] === 0xff && buf[1] === 0xfe ? "utf-16le" : buf[0] === 0xfe && buf[1] === 0xff ? "utf-16be" : null;
+  const text = utf16 ? new TextDecoder(utf16).decode(buf) : buf.toString("utf8");
+  return text.includes("\0") ? null : text;
+}
+
 export async function scanSecrets(repo, { exec, log, signal }) {
   const dir = repoDir(repo);
   if (!fs.existsSync(path.join(dir, ".git"))) throw new Error(`${repo} is not pulled; pull it first`);
@@ -168,6 +181,8 @@ export async function scanSecrets(repo, { exec, log, signal }) {
   const files = stdout.split("\0").filter(Boolean);
   log(`scanning ${files.length} tracked files in ${repo}`);
   const out = [];
+  // Files this run could not look into: their earlier findings stay.
+  const unread = new Set();
   for (const [i, rel] of files.entries()) {
     // The reads below are synchronous: give the server a turn, and let Cancel land.
     if (i % 50 === 49) await new Promise((r) => setImmediate(r));
@@ -185,16 +200,22 @@ export async function scanSecrets(repo, { exec, log, signal }) {
     if (throughSymlink(dir, abs)) continue;
     let text;
     try {
-      const st = fs.statSync(abs);
-      if (st.size > 1_000_000) continue;
-      text = fs.readFileSync(abs, "utf8");
-    } catch {
+      if (fs.statSync(abs).size > MAX_SCAN_BYTES) {
+        unread.add(rel);
+        continue;
+      }
+      text = asText(fs.readFileSync(abs));
+    } catch (e) {
+      if (e.code !== "ENOENT") unread.add(rel); // a file that is gone has no secrets left in it
       continue;
     }
-    if (text.includes("\0")) continue;
-    out.push(...secretsIn(rel, text));
+    if (text !== null) out.push(...secretsIn(rel, text));
   }
-  const n = commitFindings("secrets", repo, out);
+  if (unread.size) {
+    const named = [...unread].slice(0, 20).join(", ") + (unread.size > 20 ? ", …" : "");
+    log(`${unread.size} file(s) not scanned (over ${MAX_SCAN_BYTES / 1_000_000} MB or unreadable): ${named}`, "stderr");
+  }
+  const n = commitFindings("secrets", repo, out, (f) => unread.has(String(f.location || "").replace(/:\d+$/, "")));
   log(`${n} finding(s)`);
   return { findings: n };
 }
