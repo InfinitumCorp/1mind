@@ -23,6 +23,7 @@ import { searchStatus, askSearch } from "./lib/web-search.js";
 import { assistRoutes } from "./assist.js";
 import { toWebRequest, sendWebResponse } from "./openclaw/openclaw.mjs";
 import { httpError, readJson } from "./lib/http-body.js";
+import { throughSymlink } from "./lib/symlinks.js";
 
 // Server-side signing secret for session cookies. People never type it: they sign in with Cumulus ID.
 const SECRET = accessToken();
@@ -398,7 +399,7 @@ route("POST", "/api/settings", async (_, b) => updateGeoRouting(b.geoRouting));
 async function signedIn(req, res, url, cid) {
   if (url.pathname === "/api/conjure/download") {
     const dir = conjuredDir(url.searchParams.get("dir"));
-    if (!dir || !fs.existsSync(dir)) return res.writeHead(404).end();
+    if (!dir || !fs.existsSync(dir) || throughSymlink(CONJURED_DIR, dir)) return res.writeHead(404).end();
     const zip = await zipDeliverable(dir);
     audit("conjure.download", { dir: path.basename(dir) });
     // zipDeliverable() returns { name, buffer, files }; the wire wants the bytes.
@@ -514,6 +515,8 @@ const preview = http.createServer(async (req, res) => {
       if (!url.pathname.endsWith("/")) return res.writeHead(301, { location: `/${url.pathname.replace(/^\/+/, "")}/${url.search}` }).end();
       f = path.join(f, "index.html");
     }
+    // A link inside a deliverable could lead anywhere, past the checks above.
+    if (throughSymlink(CONJURED_DIR, f)) return res.writeHead(404).end("not found");
     const data = await fsp.readFile(f);
     res.writeHead(200, { "content-type": MIME[path.extname(f).toLowerCase()] || "text/plain; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer" }).end(data);
   } catch {

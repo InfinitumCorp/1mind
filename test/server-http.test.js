@@ -278,6 +278,17 @@ test("the preview origin serves deliverables with runnable types and hides the e
   const otherRoot = path.join(ROOT, "workspace", "conjured", other);
   fs.mkdirSync(otherRoot, { recursive: true });
   fs.writeFileSync(path.join(otherRoot, "index.html"), "<p>other</p>");
+  // A file outside the deliverables, reachable only through links planted inside them.
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), "1mind-outside-"));
+  fs.writeFileSync(path.join(outside, "index.html"), "private");
+  const linked = `${dir}-linked`;
+  const linkedRoot = path.join(ROOT, "workspace", "conjured", linked);
+  const links = process.platform !== "win32"; // Windows needs extra rights to create them
+  if (links) {
+    fs.symlinkSync(path.join(outside, "index.html"), path.join(root, "leak.html"));
+    fs.symlinkSync(outside, path.join(root, "leak-dir"));
+    fs.symlinkSync(outside, linkedRoot);
+  }
   const { previewPort, stop } = await bootServer();
   const raw = (p) => fetch(`http://127.0.0.1:${previewPort}${p}`, { redirect: "manual" });
   // bootServer() signs with ONEMIND_TOKEN=test-token, so the test can mint the console's links.
@@ -293,6 +304,10 @@ test("the preview origin serves deliverables with runnable types and hides the e
     assert.equal((await get(`/${dir}/app.mjs`)).headers.get("content-type"), "text/javascript");
     for (const hidden of ["transcript.jsonl", "Transcript.JSONL", "transcript.jsonl.", "sub/../transcript.jsonl", "conjure.json", "Conjure.JSON", "conjure.json.", "sub/../conjure.json", "%63onjure.json"]) {
       assert.equal((await get(`/${dir}/${hidden}`)).status, 404, hidden);
+    }
+    if (links) {
+      for (const p of [`/${dir}/leak.html`, `/${dir}/leak-dir/`, `/${dir}/leak-dir/index.html`]) assert.equal((await get(p)).status, 404, p);
+      assert.equal((await raw(previewPath("test-token", linked, 60))).status, 404, "linked deliverable");
     }
     // Only the manifest at the deliverable's root is the engine's; deeper files are the app's.
     assert.equal((await get(`/${dir}/sub/conjure.json`)).status, 200);
@@ -311,5 +326,7 @@ test("the preview origin serves deliverables with runnable types and hides the e
     await stop();
     fs.rmSync(root, { recursive: true, force: true });
     fs.rmSync(otherRoot, { recursive: true, force: true });
+    fs.rmSync(linkedRoot, { force: true });
+    fs.rmSync(outside, { recursive: true, force: true });
   }
 });

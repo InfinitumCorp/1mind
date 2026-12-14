@@ -11,6 +11,7 @@ import { load, save, audit } from "./store.js";
 import { httpError } from "./http-body.js";
 import { withoutSecrets, mirrorGit } from "./child-env.js";
 import { noteGeo } from "./geo.js";
+import { throughSymlink } from "./symlinks.js";
 import { listRepos, repoDir, owner, api, apiAll, validRepo, branchProtection } from "./github.js";
 
 /* ---------- scope ---------- */
@@ -166,6 +167,8 @@ export async function scanSecrets(repo, { exec, log, signal }) {
     }
     if (SKIP_EXT.test(rel)) continue;
     const abs = path.join(dir, rel);
+    // git keeps a link as its target path, so nothing committed here goes unread by skipping it.
+    if (throughSymlink(dir, abs)) continue;
     let text;
     try {
       const st = fs.statSync(abs);
