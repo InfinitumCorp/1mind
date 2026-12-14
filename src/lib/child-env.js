@@ -6,12 +6,16 @@ import { loadProviderEntries } from "./llm-config.js";
 /** 1MIND's own secrets (session signing key, data-at-rest master key, model and search keys). */
 const OWN_SECRETS = ["ONEMIND_TOKEN", "INF512_MASTER_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "GEMINI_API_KEY", "GOOGLE_API_KEY", "OPENCLAW_GATEWAY_TOKEN", "AI_API_KEY", "OMNIROUTE_API_KEY", "CONJURE_PRODUCT_KEY", "BRAVE_SEARCH_API_KEY", "YANDEX_SEARCH_API_KEY"];
 
+/** GitHub tokens `gh` reads. Git on a mirror may need them (gh is its credential helper). */
+const GITHUB_TOKENS = ["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"];
+
 /**
  * Env overrides that remove 1MIND's secrets from a child process. A build runs the repo's own
- * scripts and its dependencies' install hooks, none of which need them.
+ * scripts and its dependencies' install hooks, none of which need them. `keep` names exceptions.
  */
-export function withoutSecrets(env = process.env) {
-  const names = new Set([...OWN_SECRETS, ...loadProviderEntries(env).entries.map((e) => e.apiKeyEnv).filter(Boolean)]);
+export function withoutSecrets(env = process.env, { keep = [] } = {}) {
+  const names = new Set([...OWN_SECRETS, ...GITHUB_TOKENS, ...loadProviderEntries(env).entries.map((e) => e.apiKeyEnv).filter(Boolean)]);
+  for (const k of keep) names.delete(k);
   // spawn() leaves out variables whose value is undefined. Match any case: Windows ignores it.
   const upper = new Set([...names].map((n) => n.toUpperCase()));
   return Object.fromEntries(Object.keys(env).filter((k) => upper.has(k.toUpperCase())).map((k) => [k, undefined]));
@@ -84,10 +88,10 @@ async function submoduleOverrides(run, dir, opts, inherited) {
 
 /**
  * Runs git on a workspace mirror through `run` (jobs.js exec or ctx.exec). Whatever it still
- * starts gets none of 1MIND's secrets.
+ * starts gets none of 1MIND's secrets; GitHub tokens stay, for fetching private repos.
  */
 export async function mirrorGit(run, dir, args, opts = {}) {
-  const safe = { ...opts, env: { ...opts.env, ...withoutSecrets() } };
+  const safe = { ...opts, env: { ...opts.env, ...withoutSecrets(process.env, { keep: GITHUB_TOKENS }) } };
   const own = await plantedOverrides(run, dir, safe);
   const subs = await submoduleOverrides(run, dir, safe, own);
   return run("git", [...MIRROR_GIT_CONFIG, ...own, ...subs, "-C", dir, ...args], safe);
