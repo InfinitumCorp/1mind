@@ -5,24 +5,55 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
-function nodeCheck(file, root) {
-  return new Promise((resolve) => {
-    const child = spawn(process.execPath, ["--check", file], { stdio: ["ignore", "ignore", "pipe"], env: { ...process.env, NO_COLOR: "1", FORCE_COLOR: "0" } });
-    let stderr = "";
-    child.stderr.on("data", (d) => (stderr += d));
-    child.on("close", (code) => {
-      // Keep only the useful part: "file:line", the source excerpt and the error line,
-      // with workspace-relative paths and no ANSI colour codes or internal stack frames.
-      const detail = stderr
-        .replace(/\x1b\[[0-9;]*m/g, "")
-        .split(/\r?\n/)
-        .filter((l) => !/^\s+at /.test(l) && l.trim() !== "")
-        .map((l) => l.split(root + path.sep).join("").split(root).join(""))
-        .slice(0, 4)
-        .join("\n");
-      resolve({ ok: code === 0, detail });
-    });
+// Longest line of a syntax-error report that is passed on (to the job log and back to the model).
+const MAX_EXCERPT = 300;
+
+/**
+ * Cuts long lines: the source excerpt of a minified file is the whole file. Where there is a caret
+ * line, it and the source line above it are cut to the same window, around the first caret.
+ */
+function clipLines(lines) {
+  const caret = lines.findIndex((l) => /^\s*\^+\s*$/.test(l));
+  const around = caret > 0 ? Math.max(0, lines[caret].indexOf("^") - MAX_EXCERPT / 2) : 0;
+  return lines.map((l, i) => {
+    const start = caret > 0 && (i === caret || i === caret - 1) ? around : 0;
+    const lead = start ? (i === caret ? " " : "…") : "";
+    const tail = i !== caret && l.length > start + MAX_EXCERPT ? "…" : "";
+    return lead + l.slice(start, start + MAX_EXCERPT) + tail;
   });
+}
+
+/**
+ * `node --check`, with stderr going to a file: Node exits without flushing a pipe, so on a long
+ * source line the output was cut off before the error message.
+ */
+async function nodeCheck(file, root) {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "conjure-err-"));
+  try {
+    const errFile = path.join(dir, "stderr.txt");
+    const handle = await fs.open(errFile, "w");
+    let code;
+    try {
+      code = await new Promise((resolve, reject) => {
+        const child = spawn(process.execPath, ["--check", file], { stdio: ["ignore", "ignore", handle.fd], env: { ...process.env, NO_COLOR: "1", FORCE_COLOR: "0" } });
+        child.on("error", reject);
+        child.on("close", resolve);
+      });
+    } finally {
+      await handle.close();
+    }
+    // Keep only the useful part: "file:line", the source excerpt and the error line,
+    // with workspace-relative paths and no ANSI colour codes or internal stack frames.
+    const lines = (await fs.readFile(errFile, "utf8"))
+      .replace(/\x1b\[[0-9;]*m/g, "")
+      .split(/\r?\n/)
+      .filter((l) => !/^\s+at |^Node\.js v/.test(l) && l.trim() !== "")
+      .map((l) => l.split(root + path.sep).join("").split(root).join(""))
+      .slice(0, 4);
+    return { ok: code === 0, detail: clipLines(lines).join("\n") };
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
 }
 
 function checkHtml(src) {
