@@ -7,6 +7,7 @@ const jobs = new Map();
 const MAX_JOBS = 300;
 const MAX_LOG = 4000;
 const MAX_STDERR = 64 * 1024; // characters of a child's stderr kept for the caller: the end of it
+const MAX_LINE = 2000; // characters of one log line
 
 export function listJobs() {
   return [...jobs.values()].reverse().map(({ log, controller, ...j }) => ({ ...j, lines: log.length }));
@@ -51,7 +52,7 @@ export function startJob({ kind, title, target }, fn) {
   const log = (line, level = "info") => {
     for (const l of String(line).split(/\r?\n/)) {
       if (!l.trim()) continue;
-      job.log.push({ t: Date.now(), level, l: l.slice(0, 2000) });
+      job.log.push({ t: Date.now(), level, l: l.slice(0, MAX_LINE) });
     }
     if (job.log.length > MAX_LOG) job.log.splice(0, job.log.length - MAX_LOG);
   };
@@ -100,6 +101,26 @@ function killTree(child) {
 }
 process.on("exit", () => children.forEach(killTree));
 
+/**
+ * Hands a stream's output to `log` one whole line at a time: a chunk can end in the middle of
+ * one. An unfinished line is held, no longer than the log would keep, until flush().
+ */
+function lineLogger(log, level) {
+  let pending = "";
+  return {
+    push(chunk) {
+      const lines = chunk.split(/\r\n|\r|\n/);
+      lines[0] = pending + lines[0];
+      pending = lines.pop().slice(0, MAX_LINE);
+      for (const l of lines) log(l.slice(0, MAX_LINE), level);
+    },
+    flush() {
+      if (pending) log(pending, level);
+      pending = "";
+    },
+  };
+}
+
 const aborted = () => Object.assign(new Error("The operation was aborted"), { name: "AbortError", code: "ABORT_ERR" });
 
 /**
@@ -128,13 +149,15 @@ export function exec(cmd, args = [], { cwd, log = () => {}, signal, env, capture
     // Decode as a stream: a multibyte character can be split across two chunks.
     child.stdout.setEncoding("utf8");
     child.stderr.setEncoding("utf8");
+    const outLines = lineLogger(log);
+    const errLines = lineLogger(log, "stderr");
     child.stdout.on("data", (s) => {
       if (capture) out += s;
-      else log(s);
+      else outLines.push(s);
     });
     child.stderr.on("data", (s) => {
       err = (err + s).slice(-MAX_STDERR);
-      if (!capture || !quiet) log(s, "stderr");
+      if (!capture || !quiet) errLines.push(s);
     });
     child.on("error", (e) => {
       settled();
@@ -142,6 +165,8 @@ export function exec(cmd, args = [], { cwd, log = () => {}, signal, env, capture
     });
     child.on("close", (code) => {
       settled();
+      outLines.flush();
+      errLines.flush();
       if (signal?.aborted) reject(aborted());
       else if (code === 0 || allowFail) resolve({ code, stdout: out, stderr: err });
       else {

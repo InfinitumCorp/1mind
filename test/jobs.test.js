@@ -169,3 +169,23 @@ test("exec's failure message stays short when the child ends on a huge line", as
     return true;
   });
 });
+
+test("a line split across output chunks is logged as one line", async () => {
+  // Each pause makes the pieces arrive as separate chunks, stdout and stderr interleaved.
+  const script = `const step = (ms, fn) => setTimeout(fn, ms);
+process.stdout.write("comp");
+step(100, () => process.stderr.write("warn"));
+step(200, () => process.stdout.write("iled ok\\r"));
+step(300, () => process.stderr.write("ing: old\\n"));
+step(400, () => process.stdout.write("\\nno newline at the end"));`;
+  const lines = [];
+  await exec(process.execPath, ["-e", script], { log: (l, level = "info") => lines.push(`${level} ${l}`), quiet: true });
+  assert.deepEqual(lines.filter((l) => l.trim() !== "info").sort(), ["info compiled ok", "info no newline at the end", "stderr warning: old"]);
+});
+
+test("a huge line arriving in many chunks is logged once, clipped", async () => {
+  const script = `for (let i = 0; i < 50; i++) process.stdout.write("z".repeat(10000)); process.stdout.write("\\nafter\\n");`;
+  const lines = [];
+  await exec(process.execPath, ["-e", script], { log: (l) => lines.push(l), quiet: true });
+  assert.deepEqual(lines, ["z".repeat(2000), "after"]);
+});
