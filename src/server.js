@@ -423,7 +423,11 @@ async function signedIn(req, res, url, cid) {
     // CSRF: state-changing calls must carry the custom header (cookies are SameSite=Strict too).
     if (req.method !== "GET" && req.headers["x-1mind"] !== "1") return json(res, 403, { error: "missing x-1mind header" });
     if (url.pathname === "/api/scalvs" || url.pathname === "/api/predict" || url.pathname.startsWith("/api/predict/")) {
-      const handled = await assist(await toWebRequest(req), cid);
+      // The shared adapter caps the body but throws a bare Error, which would answer 500.
+      const request = await toWebRequest(req).catch((e) => {
+        throw e.message === "body too large" ? httpError(413, e.message) : e;
+      });
+      const handled = await assist(request, cid);
       if (handled) {
         audit(url.pathname === "/api/scalvs" ? "scalvs.ask" : "conjure.predict", { method: req.method, status: handled.status });
         return void (await sendWebResponse(res, handled));

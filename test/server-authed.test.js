@@ -252,3 +252,11 @@ test("signing out ends that session on the server, not only in the browser", asy
   assert.equal((await call("/api/jobs", { c: mine })).status, 401);
   assert.equal((await call("/api/jobs", { c: other })).status, 200);
 });
+
+test("an oversized body on the assistant routes is 413, not a server error", async () => {
+  for (const p of ["/api/scalvs", "/api/predict"]) {
+    const r = await call(p, { method: "POST", headers: { "x-1mind": "1", "content-type": "application/json" }, body: JSON.stringify({ text: "x".repeat(70000) }) });
+    assert.equal(r.status, 413, p);
+    assert.deepEqual(await r.json(), { error: "body too large" });
+  }
+});
