@@ -99,3 +99,52 @@ test("git on a mirror refuses a planted upload-pack command", async (t) => {
   git(dir, "config", "remote.origin.uploadpack", "planted");
   await assert.rejects(mirrorGit(exec, dir, ["status"], { capture: true, quiet: true }), /remote\.origin\.uploadpack/);
 });
+
+// `submodule.<name>.ignore` beats diff.ignoreSubmodules, so status can be made to enter a submodule
+// (or a nested one) and read its files through the filters that submodule's own config names.
+for (const where of [".git/config", ".gitmodules"]) {
+  test(`git on a mirror runs no filter from a submodule's config when ${where} stops ignoring it`, { skip: process.platform === "win32" && "POSIX shell scripts" }, async (t) => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "1mind-mirror-sub-"));
+    t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+    const dir = path.join(tmp, "repo");
+    const sub = path.join(dir, "sub");
+    const deep = path.join(sub, "deep");
+    const ran = path.join(tmp, "ran");
+    const clean = path.join(tmp, "clean");
+    fs.writeFileSync(clean, `#!/bin/sh\necho ran >> '${ran}'\ncat\n`, { mode: 0o755 });
+    const init = (d) => {
+      fs.mkdirSync(d, { recursive: true });
+      execFileSync("git", ["init", "-q", d], { stdio: "ignore" });
+      fs.writeFileSync(path.join(d, "f"), "one\n");
+      git(d, "add", "f");
+      git(d, "commit", "-qm", "one");
+    };
+    const link = (parent, child) => {
+      git(parent, "add", child);
+      git(parent, "commit", "-qm", "gitlink");
+    };
+    const ignoreNone = (parent, child) => {
+      if (where === ".git/config") git(parent, "config", `submodule.${child}.ignore`, "none");
+      const lines = [`[submodule "${child}"]`, `\tpath = ${child}`, "\turl = ./x", ...(where === ".gitmodules" ? ["\tignore = none"] : [])];
+      fs.writeFileSync(path.join(parent, ".gitmodules"), `${lines.join("\n")}\n`);
+    };
+    init(dir);
+    init(sub);
+    init(deep);
+    link(sub, "deep");
+    link(dir, "sub");
+    ignoreNone(dir, "sub");
+    ignoreNone(sub, "deep");
+    for (const d of [sub, deep]) {
+      git(d, "config", "filter.planted.clean", clean);
+      fs.mkdirSync(path.join(d, ".git", "info"), { recursive: true });
+      fs.writeFileSync(path.join(d, ".git", "info", "attributes"), "f filter=planted\n");
+      fs.writeFileSync(path.join(d, "f"), "two\n"); // same size, so status has to read it
+    }
+
+    const { stdout } = await mirrorGit(exec, dir, ["status", "--porcelain"], { capture: true, quiet: true });
+
+    assert.match(stdout, /sub$/m); // the submodule really was inspected
+    assert.equal(fs.existsSync(ran), false);
+  });
+}

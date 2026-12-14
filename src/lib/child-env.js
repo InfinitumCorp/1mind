@@ -1,4 +1,6 @@
 // What 1MIND's child processes may see and run.
+import fs from "node:fs";
+import path from "node:path";
 import { loadProviderEntries } from "./llm-config.js";
 
 /** 1MIND's own secrets (session signing key, data-at-rest master key, model and search keys). */
@@ -24,7 +26,7 @@ const MIRROR_GIT_CONFIG = ["core.hooksPath=/dev/null", "core.fsmonitor=false", "
 
 const HELPER = /^credential\.(.*\.)?helper$/s;
 
-/** `-c` overrides that switch off the commands a mirror's own config names. */
+/** `-c` overrides that switch off the commands a checkout's own config names. */
 async function plantedOverrides(run, dir, opts) {
   // Listing config runs nothing. Records are "scope\0key\nvalue\0".
   const { stdout } = await run("git", ["-C", dir, "config", "--list", "--includes", "--show-scope", "-z"], { ...opts, capture: true, quiet: true, allowFail: false });
@@ -62,10 +64,31 @@ async function plantedOverrides(run, dir, opts) {
 }
 
 /**
+ * The same for every checked-out submodule, nested ones included. `submodule.<name>.ignore` can
+ * make git look inside one, and the git it starts there reads that config but inherits our `-c`.
+ */
+async function submoduleOverrides(run, dir, opts, inherited) {
+  // Lists the index only. Entries are "mode object stage\tpath\0".
+  const { stdout } = await run("git", [...MIRROR_GIT_CONFIG, ...inherited, "-C", dir, "ls-files", "--stage", "-z"], { ...opts, capture: true, quiet: true, allowFail: false });
+  const paths = new Set(stdout.split("\0").filter((e) => e.startsWith("160000 ")).map((e) => e.slice(e.indexOf("\t") + 1)));
+  const found = [];
+  for (const p of paths) {
+    const sub = path.join(dir, p);
+    // Without its own .git, git would not enter it (and `-C` would answer for the parent).
+    if (!fs.existsSync(path.join(sub, ".git"))) continue;
+    const own = await plantedOverrides(run, sub, opts);
+    found.push(...own, ...(await submoduleOverrides(run, sub, opts, [...inherited, ...own])));
+  }
+  return found;
+}
+
+/**
  * Runs git on a workspace mirror through `run` (jobs.js exec or ctx.exec). Whatever it still
  * starts gets none of 1MIND's secrets.
  */
 export async function mirrorGit(run, dir, args, opts = {}) {
   const safe = { ...opts, env: { ...opts.env, ...withoutSecrets() } };
-  return run("git", [...MIRROR_GIT_CONFIG, ...(await plantedOverrides(run, dir, safe)), "-C", dir, ...args], safe);
+  const own = await plantedOverrides(run, dir, safe);
+  const subs = await submoduleOverrides(run, dir, safe, own);
+  return run("git", [...MIRROR_GIT_CONFIG, ...own, ...subs, "-C", dir, ...args], safe);
 }
