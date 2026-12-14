@@ -43,6 +43,24 @@ test(".js files are checked as the deliverable would run them, not as 1MIND's pa
   assert.match(broken.detail, /SyntaxError/);
 });
 
+test("a syntax error on a very long line keeps the error message and a short excerpt", async () => {
+  const ws = await new Workspace(await tmp()).init();
+  const minified = "var a=1;".repeat(20000);
+  await ws.write("min.js", `${minified}var b = ;${minified}\n`);
+  await ws.write("min.mjs", `${minified}var b = ;\n`);
+  await ws.write("str.cjs", `${" ".repeat(1000)}var s = "${"x".repeat(100000)}\n`);
+  const failed = (await verifyWorkspace(ws)).results.filter((r) => !r.ok);
+  assert.equal(failed.length, 3);
+  for (const r of failed) {
+    assert.match(r.detail, /SyntaxError: (Unexpected token|Invalid or unexpected token)/, r.file);
+    assert.ok(r.detail.length < 1500, `${r.file}: ${r.detail.length} characters`);
+  }
+  // The excerpt is taken around the caret, which stays under the character it points at.
+  const lines = failed.find((r) => r.file === "str.cjs").detail.split("\n");
+  const caret = lines.findIndex((l) => /^\s*\^+$/.test(l));
+  assert.equal(lines[caret - 1][lines[caret].indexOf("^")], '"');
+});
+
 test("a url() inside a CSS comment is not a missing file", async () => {
   const ws = await new Workspace(await tmp()).init();
   await ws.write("a.css", "/* was: url(old.png) */ body { color: red }");

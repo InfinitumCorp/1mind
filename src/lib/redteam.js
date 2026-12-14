@@ -120,10 +120,20 @@ const SECRET_RULES = [
   ["critical", "Private key block", /-----BEGIN (RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY( BLOCK)?-----/],
   ["high", "Slack token", /\bxox[abprs]-[A-Za-z0-9-]{10,}/],
   ["high", "Google API key", /\bAIza[0-9A-Za-z_-]{35}\b/],
-  ["high", "Supabase service role JWT", /service_role[^\n]{0,40}eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}/],
+  ["critical", "npm access token", /\bnpm_[A-Za-z0-9]{36}\b/],
+  ["high", "Hugging Face token", /\bhf_[A-Za-z0-9]{34,}\b/],
+  ["critical", "GitLab personal access token", /\bglpat-[A-Za-z0-9_-]{20,}/],
+  ["high", "Google OAuth client secret", /\bGOCSPX-[A-Za-z0-9_-]{28}/],
+  ["critical", "SendGrid API key", /\bSG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}/],
+  ["high", "Telegram bot token", /\b\d{8,10}:AA[A-Za-z0-9_-]{33}(?![A-Za-z0-9_-])/],
+  ["high", "Supabase service role JWT", /service_role[^\n]{0,40}eyJ[A-Za-z0-9_-]{20,4000}\.[A-Za-z0-9_-]{20,}/],
   ["medium", "Hard-coded credential assignment", /\b(password|passwd|secret|api_?key|access_?token|auth_?token)\b\s*[:=]\s*["'][^"'\s]{12,}["']/i],
 ];
 const SKIP_EXT = /\.(png|jpe?g|gif|webp|ico|svg|pdf|zip|gz|woff2?|ttf|otf|mp4|mov|mp3|wav|apk|jar|lock|map)$/i;
+/** Past this a line is minified or one-line data: the generic rule would only guess there. */
+const LONG_LINE = 4000;
+/** Distinct values reported per rule on one line. */
+const MAX_PER_LINE = 20;
 const PLACEHOLDER = /(example|placeholder|your[_-]|xxxx|changeme|dummy|test|<.*>|\$\{|process\.env)/i;
 
 const mask = (s) => (s.length <= 8 ? "****" : s.slice(0, 6) + "…" + "*".repeat(6));
@@ -136,12 +146,16 @@ export function secretsIn(rel, text) {
   const lines = text.split("\n");
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-    if (line.length > 4000) continue;
+    const long = line.length > LONG_LINE;
     for (const [severity, name, re] of SECRET_RULES) {
-      const m = line.match(re);
-      if (!m) continue;
-      if (severity === "medium" && PLACEHOLDER.test(line)) continue;
-      out.push({ severity, title: `${name} in source`, location: `${rel}:${i + 1}`, detail: `match ${mask(m[0])}`, fp: fingerprint(m[0]) });
+      // Rules anchored on a vendor's prefix stay reliable on any line; "medium" is the guesswork one.
+      if (severity === "medium" && (long || PLACEHOLDER.test(line))) continue;
+      const values = new Set();
+      for (const m of line.matchAll(new RegExp(re.source, `${re.flags}g`))) {
+        values.add(m[0]);
+        if (values.size >= MAX_PER_LINE) break;
+      }
+      for (const v of values) out.push({ severity, title: `${name} in source`, location: `${rel}:${i + 1}`, detail: `match ${mask(v)}`, fp: fingerprint(v) });
     }
   }
   return out;

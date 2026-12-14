@@ -53,3 +53,28 @@ test("triage follows a secret that moves, and does not carry over to a different
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("package-registry, model-hub, forge, OAuth, mail and bot tokens are found", () => {
+  const cases = [
+    ["npm access token", "npm_" + run.slice(0, 36)],
+    ["Hugging Face token", "hf_" + run.slice(0, 34)],
+    ["GitLab personal access token", "glpat-" + run.slice(0, 20)],
+    ["Google OAuth client secret", "GOCSPX-" + run.slice(0, 28)],
+    ["SendGrid API key", "SG." + run.slice(0, 22) + "." + run.slice(0, 43)],
+    ["Telegram bot token", "123456789:" + "AA" + run.slice(0, 33)],
+  ];
+  for (const [name, value] of cases) assert.deepEqual(titles(`v = "${value}"`), [`${name} in source`], name);
+});
+
+test("keys on a very long line (minified bundle, one-line JSON) are found, each distinct one once", () => {
+  const first = "sk-" + run;
+  const second = "sk-" + [...run].reverse().join("");
+  const line = `${"var a=1;".repeat(1000)}k="${first}";l="${second}";m="${first}";`;
+  const found = secretsIn("dist/app.min.js", `ok\n${line}`);
+  assert.deepEqual(found.map((f) => [f.title, f.location]), Array(2).fill(["OpenAI API key in source", "dist/app.min.js:2"]));
+  assert.notEqual(found[0].fp, found[1].fp);
+});
+
+test("the generic assignment rule still skips very long lines", () => {
+  assert.deepEqual(titles(`${"var a=1;".repeat(1000)}password="${run}"`), []);
+});

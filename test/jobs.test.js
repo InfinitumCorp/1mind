@@ -147,3 +147,45 @@ test("job cap evicts finished jobs, never running ones", async () => {
   startJob({ kind: "t", title: "trigger" }, async () => 1);
   assert.ok(listJobs().length <= 300);
 });
+
+test("exec keeps only the tail of a noisy child's stderr", async () => {
+  // A build can write megabytes of warnings; only the end of them says why it failed.
+  const script = `process.stderr.write("early\\n" + "x".repeat(99) + "\\n");
+for (let i = 0; i < 3000; i++) process.stderr.write("w".repeat(99) + "\\n");
+process.stderr.write("fatal: the real reason\\n");
+process.exitCode = Number(process.argv[1]);`;
+  const r = await exec(process.execPath, ["-e", script, "0"], { capture: true, quiet: true });
+  assert.ok(r.stderr.length <= 64 * 1024, `kept ${r.stderr.length} characters`);
+  assert.ok(r.stderr.endsWith("fatal: the real reason\n"));
+  assert.ok(!r.stderr.includes("early"));
+  await assert.rejects(exec(process.execPath, ["-e", script, "1"], { quiet: true }), /exited with code 1: .*fatal: the real reason$/);
+});
+
+test("exec's failure message stays short when the child ends on a huge line", async () => {
+  const script = `process.stderr.write("y".repeat(200000)); process.exitCode = 1;`;
+  await assert.rejects(exec(process.execPath, ["-e", script], { quiet: true }), (e) => {
+    assert.ok(e.message.length < 2000, `message is ${e.message.length} characters`);
+    assert.match(e.message, /exited with code 1: y+/);
+    return true;
+  });
+});
+
+test("a line split across output chunks is logged as one line", async () => {
+  // Each pause makes the pieces arrive as separate chunks, stdout and stderr interleaved.
+  const script = `const step = (ms, fn) => setTimeout(fn, ms);
+process.stdout.write("comp");
+step(100, () => process.stderr.write("warn"));
+step(200, () => process.stdout.write("iled ok\\r"));
+step(300, () => process.stderr.write("ing: old\\n"));
+step(400, () => process.stdout.write("\\nno newline at the end"));`;
+  const lines = [];
+  await exec(process.execPath, ["-e", script], { log: (l, level = "info") => lines.push(`${level} ${l}`), quiet: true });
+  assert.deepEqual(lines.filter((l) => l.trim() !== "info").sort(), ["info compiled ok", "info no newline at the end", "stderr warning: old"]);
+});
+
+test("a huge line arriving in many chunks is logged once, clipped", async () => {
+  const script = `for (let i = 0; i < 50; i++) process.stdout.write("z".repeat(10000)); process.stdout.write("\\nafter\\n");`;
+  const lines = [];
+  await exec(process.execPath, ["-e", script], { log: (l) => lines.push(l), quiet: true });
+  assert.deepEqual(lines, ["z".repeat(2000), "after"]);
+});
