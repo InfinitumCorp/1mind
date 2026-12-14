@@ -147,3 +147,25 @@ test("job cap evicts finished jobs, never running ones", async () => {
   startJob({ kind: "t", title: "trigger" }, async () => 1);
   assert.ok(listJobs().length <= 300);
 });
+
+test("exec keeps only the tail of a noisy child's stderr", async () => {
+  // A build can write megabytes of warnings; only the end of them says why it failed.
+  const script = `process.stderr.write("early\\n" + "x".repeat(99) + "\\n");
+for (let i = 0; i < 3000; i++) process.stderr.write("w".repeat(99) + "\\n");
+process.stderr.write("fatal: the real reason\\n");
+process.exitCode = Number(process.argv[1]);`;
+  const r = await exec(process.execPath, ["-e", script, "0"], { capture: true, quiet: true });
+  assert.ok(r.stderr.length <= 64 * 1024, `kept ${r.stderr.length} characters`);
+  assert.ok(r.stderr.endsWith("fatal: the real reason\n"));
+  assert.ok(!r.stderr.includes("early"));
+  await assert.rejects(exec(process.execPath, ["-e", script, "1"], { quiet: true }), /exited with code 1: .*fatal: the real reason$/);
+});
+
+test("exec's failure message stays short when the child ends on a huge line", async () => {
+  const script = `process.stderr.write("y".repeat(200000)); process.exitCode = 1;`;
+  await assert.rejects(exec(process.execPath, ["-e", script], { quiet: true }), (e) => {
+    assert.ok(e.message.length < 2000, `message is ${e.message.length} characters`);
+    assert.match(e.message, /exited with code 1: y+/);
+    return true;
+  });
+});

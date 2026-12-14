@@ -6,6 +6,7 @@ import { audit } from "./store.js";
 const jobs = new Map();
 const MAX_JOBS = 300;
 const MAX_LOG = 4000;
+const MAX_STDERR = 64 * 1024; // characters of a child's stderr kept for the caller: the end of it
 
 export function listJobs() {
   return [...jobs.values()].reverse().map(({ log, controller, ...j }) => ({ ...j, lines: log.length }));
@@ -132,7 +133,7 @@ export function exec(cmd, args = [], { cwd, log = () => {}, signal, env, capture
       else log(s);
     });
     child.stderr.on("data", (s) => {
-      err += s;
+      err = (err + s).slice(-MAX_STDERR);
       if (!capture || !quiet) log(s, "stderr");
     });
     child.on("error", (e) => {
@@ -143,7 +144,10 @@ export function exec(cmd, args = [], { cwd, log = () => {}, signal, env, capture
       settled();
       if (signal?.aborted) reject(aborted());
       else if (code === 0 || allowFail) resolve({ code, stdout: out, stderr: err });
-      else reject(new Error(`${cmd} exited with code ${code}${err ? ": " + err.trim().split("\n").slice(-3).join(" | ") : ""}`));
+      else {
+        const why = err.trim().split("\n").slice(-3).map((l) => l.slice(0, 500)).join(" | ");
+        reject(new Error(`${cmd} exited with code ${code}${why ? ": " + why : ""}`));
+      }
     });
   });
 }
