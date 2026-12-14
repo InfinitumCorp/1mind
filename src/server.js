@@ -17,11 +17,14 @@ import { conjure, refine } from "./conjure/engine.js";
 import { conjureEvents } from "./conjure/job-log.js";
 import { cidConfig, startSignIn, finishSignIn, clearPending, ownerMatch } from "./lib/cid.js";
 import { zipDeliverable } from "./conjure/zip.js";
+import { previewPath, splitPreviewPath, previewAllows } from "./lib/preview-link.js";
 import * as oc from "./lib/openclaw.js";
 import { searchStatus, askSearch } from "./lib/web-search.js";
 import { assistRoutes } from "./assist.js";
 import { toWebRequest, sendWebResponse } from "./openclaw/openclaw.mjs";
 import { httpError, readJson } from "./lib/http-body.js";
+import { throughSymlink } from "./lib/symlinks.js";
+import { revokeSession, isRevoked } from "./lib/sessions.js";
 
 // Server-side signing secret for session cookies. People never type it: they sign in with Cumulus ID.
 const SECRET = accessToken();
@@ -46,7 +49,8 @@ const unb64 = (s) => Buffer.from(s, "base64url").toString("utf8");
 // email), so removing that entry from CID_OWNERS ends the session on the next request. It also
 // carries the name and address the Cumulus://ID account bar shows (GET /api/me).
 const sessionFor = (cid, owner, profile = {}) => {
-  const who = {};
+  // `n` keeps two sign-ins in the same second apart, so signing out of one leaves the other.
+  const who = { n: crypto.randomBytes(9).toString("base64url") };
   for (const k of ["name", "username", "email"]) if (typeof profile[k] === "string" && profile[k]) who[k] = profile[k].slice(0, 200);
   const v = `${b64(cid)}.${b64(owner)}.${b64(JSON.stringify(who))}.${Math.floor(Date.now() / 1000) + SESSION_TTL_S}`;
   return `${v}.${sign(v)}`;
@@ -55,10 +59,21 @@ const sessionFor = (cid, owner, profile = {}) => {
 const session = (req) => {
   const [id, owner, who, exp, mac] = String(cookies(req)[COOKIE] || "").split(".");
   if (!id || !owner || !who || !exp || !mac || !safeEqual(mac, sign(`${id}.${owner}.${who}.${exp}`)) || Number(exp) < Date.now() / 1000) return null;
-  if (!CID.owners.includes(unb64(owner))) return null;
+  if (!CID.owners.includes(unb64(owner)) || isRevoked(mac)) return null;
   let profile = {};
   try { profile = JSON.parse(unb64(who)) || {}; } catch { /* signed, so only an old format lands here */ }
-  return { cid: unb64(id), profile };
+  return { cid: unb64(id), profile, mac, exp: Number(exp) };
+};
+/** Ends the request's session on the server too. Only a valid session is recorded, so strangers can't grow the list. */
+const signOut = (req) => {
+  try {
+    const s = session(req);
+    if (!s) return;
+    revokeSession(s.mac, s.exp);
+    actingAs(s.cid, () => audit("auth.logout", { ip: clientIp(req) }));
+  } catch (e) {
+    console.error(`sign-out could not be recorded: ${e.message}`); // the browser's cookie is cleared regardless
+  }
 };
 /** The signed-in Cumulus ID, or null. */
 const sessionCid = (req) => session(req)?.cid ?? null;
@@ -290,7 +305,9 @@ route("POST", "/api/redteam/scan", async (_, b) => {
 
 // Public origin of the preview server (its own origin, so generated code can't call the 1MIND API).
 const PREVIEW_URL = (process.env.ONEMIND_PREVIEW_URL || `http://127.0.0.1:${PREVIEW_PORT}`).replace(/\/+$/, "");
-route("GET", "/api/conjure", async () => ({ live: hasLiveModel(), deliverables: await deliverables(), previewPort: PREVIEW_PORT, previewBase: PREVIEW_URL }));
+// Each deliverable gets its own link, good for as long as a console session.
+const withPreviewLinks = (list) => list.map((d) => ({ ...d, preview: PREVIEW_URL + previewPath(SECRET, d.dir, SESSION_TTL_S) }));
+route("GET", "/api/conjure", async () => ({ live: hasLiveModel(), deliverables: withPreviewLinks(await deliverables()), previewPort: PREVIEW_PORT, previewBase: PREVIEW_URL }));
 route("POST", "/api/conjure", async (_, b) => {
   const intent = String(b.intent || "").trim();
   if (!intent || intent.length > 4000) throw httpError(400, "intent must be 1-4000 chars");
@@ -395,7 +412,7 @@ route("POST", "/api/settings", async (_, b) => updateGeoRouting(b.geoRouting));
 async function signedIn(req, res, url, cid) {
   if (url.pathname === "/api/conjure/download") {
     const dir = conjuredDir(url.searchParams.get("dir"));
-    if (!dir || !fs.existsSync(dir)) return res.writeHead(404).end();
+    if (!dir || !fs.existsSync(dir) || throughSymlink(CONJURED_DIR, dir)) return res.writeHead(404).end();
     const zip = await zipDeliverable(dir);
     audit("conjure.download", { dir: path.basename(dir) });
     // zipDeliverable() returns { name, buffer, files }; the wire wants the bytes.
@@ -406,7 +423,11 @@ async function signedIn(req, res, url, cid) {
     // CSRF: state-changing calls must carry the custom header (cookies are SameSite=Strict too).
     if (req.method !== "GET" && req.headers["x-1mind"] !== "1") return json(res, 403, { error: "missing x-1mind header" });
     if (url.pathname === "/api/scalvs" || url.pathname === "/api/predict" || url.pathname.startsWith("/api/predict/")) {
-      const handled = await assist(await toWebRequest(req), cid);
+      // The shared adapter caps the body but throws a bare Error, which would answer 500.
+      const request = await toWebRequest(req).catch((e) => {
+        throw e.message === "body too large" ? httpError(413, e.message) : e;
+      });
+      const handled = await assist(request, cid);
       if (handled) {
         audit(url.pathname === "/api/scalvs" ? "scalvs.ask" : "conjure.predict", { method: req.method, status: handled.status });
         return void (await sendWebResponse(res, handled));
@@ -465,7 +486,10 @@ const server = http.createServer(async (req, res) => {
         return res.writeHead(401, { "content-type": "text/html; charset=utf-8", "set-cookie": clearPending(SECURE), ...SEC_HEADERS }).end(LOGIN(e.message));
       }
     }
-    if (url.pathname === "/logout") return res.writeHead(303, { location: "/login", "set-cookie": `${COOKIE}=; Path=/; Max-Age=0` }).end();
+    if (url.pathname === "/logout") {
+      signOut(req);
+      return res.writeHead(303, { location: "/login", "set-cookie": `${COOKIE}=; Path=/; Max-Age=0` }).end();
+    }
     if (url.pathname === "/app.css") return serveStatic(res, "/app.css");
     const cid = sessionCid(req);
     if (!cid) {
@@ -484,26 +508,37 @@ const server = http.createServer(async (req, res) => {
 const preview = http.createServer(async (req, res) => {
   if (req.method !== "GET") return res.writeHead(405).end();
   let url;
+  let token;
   let rel;
   try {
     url = new URL(req.url, "http://localhost");
-    rel = decodeURIComponent(url.pathname.slice(1));
+    token = splitPreviewPath(url.pathname);
+    rel = token && decodeURIComponent(token.rest);
   } catch {
     return res.writeHead(400).end();
   }
+  const denied = () => res.writeHead(403, { "content-type": "text/plain; charset=utf-8" }).end("preview link missing or expired: open the deliverable from the 1MIND console");
+  if (!token) return denied();
   let f = path.resolve(CONJURED_DIR, rel);
   if (!f.startsWith(CONJURED_DIR + path.sep)) return res.writeHead(403).end();
-  // The run transcript is an internal log (it stays out of the zip too) and this origin has no
-  // sign-in. Compare the way NTFS opens names: any case, trailing dots and spaces ignored.
-  if (path.basename(f).toLowerCase().replace(/[. ]+$/, "") === "transcript.jsonl" || rel.includes(":")) return res.writeHead(404).end("not found");
+  const segments = path.relative(CONJURED_DIR, f).split(path.sep);
+  // Checked against the folder the path resolves to, so one deliverable's link can't walk into another.
+  if (!previewAllows(SECRET, token, segments[0])) return denied();
+  // This origin has no sign-in, so the engine's own files stay off it: the run transcript at any
+  // depth, and the manifest (request, plan, change history, cost) at a deliverable's root.
+  // Compare the way NTFS opens names: any case, trailing dots and spaces ignored.
+  const names = segments.map((n) => n.toLowerCase().replace(/[. ]+$/, ""));
+  if (names.at(-1) === "transcript.jsonl" || (names.length === 2 && names[1] === "conjure.json") || rel.includes(":")) return res.writeHead(404).end("not found");
   try {
     if ((await fsp.stat(f)).isDirectory()) {
       // Without the slash the page's relative links would resolve one level up.
       if (!url.pathname.endsWith("/")) return res.writeHead(301, { location: `/${url.pathname.replace(/^\/+/, "")}/${url.search}` }).end();
       f = path.join(f, "index.html");
     }
+    // A link inside a deliverable could lead anywhere, past the checks above.
+    if (throughSymlink(CONJURED_DIR, f)) return res.writeHead(404).end("not found");
     const data = await fsp.readFile(f);
-    res.writeHead(200, { "content-type": MIME[path.extname(f).toLowerCase()] || "text/plain; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" }).end(data);
+    res.writeHead(200, { "content-type": MIME[path.extname(f).toLowerCase()] || "text/plain; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer" }).end(data);
   } catch {
     res.writeHead(404).end("not found");
   }

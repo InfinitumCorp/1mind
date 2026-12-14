@@ -70,7 +70,7 @@ The **OPENCLAW** view (key 6) runs an [OpenClaw](https://github.com/openclaw/ope
 
 - `install.sh`: run on the VM with `sudo bash deploy/russia/install.sh <branch>`. It is idempotent: it creates the `onemind` user, installs git, gh and python3, clones to `/opt/1mind`, runs `npm ci`, creates `/etc/1mind/env` with a random cookie secret, installs the systemd unit, gets a Let's Encrypt certificate (webroot `/var/www/acme`) and enables nginx.
 - `1mind.service`: sandboxed systemd unit, bound to 127.0.0.1:4400 (preview on :4401). It trusts `X-Real-IP` only from the local nginx.
-- `nginx-1mind.conf` + `1mind-proxy.conf`: TLS, HSTS, noindex, and rate limits on `/auth/` and the API. The preview host is GET-only.
+- `nginx-1mind.conf` + `1mind-proxy.conf`: TLS, HSTS, noindex, and rate limits on `/auth/` and the API. The preview host is GET-only and has no sign-in. It serves a deliverable only through the signed link the console's **Open** button gives out: the link covers that one deliverable, expires after 12 hours, and anyone holding it can open the files until then (except the engine's `conjure.json` manifest and run transcript). Rotating `ONEMIND_TOKEN` cancels all links. 1MIND never follows symlinks inside a deliverable (preview, download, refine) or inside a pulled repo (secret scan).
 - `env.example`: the template for `/etc/1mind/env`. Set `CID_OWNERS` there; never commit the real file, and never add `ANTHROPIC_API_KEY` on a server in Russia (Conjure runs on its mock).
 
 After the first install, sign GitHub in once as the service user: `sudo -u onemind -H gh auth login`, then `sudo systemctl restart 1mind`. Sign-in needs `https://1mind-ru.infinitumcorporation.ai` on the `1mind` client's origins in infinitum-nexus `packages/cid/src/id-clients.ts`.
@@ -95,8 +95,10 @@ Datasets are the v2fly `geoip.dat` and `dlc.dat` (saved as `geosite.dat`) releas
 ## Security
 
 - Binds to `127.0.0.1` only. Expose it remotely only behind an authenticated tunnel (e.g. Cloudflare Access / Tailscale).
-- HttpOnly + SameSite=Lax session cookie (Lax so the Cumulus ID redirect can land), Cumulus ID sign-in (PKCE S256) with a signed, expiring session cookie, CSRF header on every state change, strict CSP, no third-party scripts.
+- A data file that exists but cannot be read (wrong owner or mode, I/O error) stops the request with an error naming it. It is never treated as empty, so defaults are not saved over it.
+- HttpOnly + SameSite=Lax session cookie (Lax so the Cumulus ID redirect can land), Cumulus ID sign-in (PKCE S256) with a signed, expiring session cookie, CSRF header on every state change, strict CSP, no third-party scripts. Sign-out also ends the session on the server: a copy of the cookie stops working, and the list of signed-out sessions (`data/revoked-sessions.json`, pruned as they expire) survives a restart.
 - Child processes never go through a shell except package-manager shims on Windows, whose arguments are allow-listed.
+- Git calls on `workspace/repos` run no hooks or fsmonitor command, switch off filters, credential helpers, ssh, askpass and gpg commands named by the config of the checkout or of any checked-out submodule, refuse one that sets `remote.*.uploadpack` or `core.gitProxy`, and get none of 1MIND's secrets, since a build's dependencies can write into a checkout's `.git`. Builds, the local dependency audit and the OpenClaw install also get no `GH_TOKEN` / `GITHUB_TOKEN` (or the `_ENTERPRISE_` pair); git calls keep them to fetch private repos. A build that downloads private packages needs its own variable, such as `NPM_TOKEN`. This is not isolation: builds still run as the same user as 1MIND.
 - Secrets found by the sweep are masked in findings.
 
 `npm test` runs the vendored Conjure test suite.

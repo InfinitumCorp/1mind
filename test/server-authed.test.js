@@ -223,3 +223,40 @@ test("search routes report not-configured (503) and status, never 500", async ()
   assert.equal((await post("/api/search", { query: "hello" })).status, 503);
   assert.equal((await post("/api/search", {})).status, 503);
 });
+
+test("the deliverable list hands out preview links that open on the preview origin", async () => {
+  const dir = `link-test-${process.pid}`;
+  const root = fileURLToPath(new URL(`../workspace/conjured/${dir}`, import.meta.url));
+  fs.mkdirSync(root, { recursive: true });
+  fs.writeFileSync(path.join(root, "index.html"), "<p>linked</p>");
+  fs.writeFileSync(path.join(root, "conjure.json"), "{}");
+  try {
+    const list = (await (await call("/api/conjure")).json()).deliverables;
+    const r = await fetch(list.find((d) => d.dir === dir).preview);
+    assert.equal(r.status, 200);
+    assert.equal(await r.text(), "<p>linked</p>");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("signing out ends that session on the server, not only in the browser", async () => {
+  const mine = cookie({ exp: Math.floor(Date.now() / 1000) + 700 });
+  const other = cookie({ exp: Math.floor(Date.now() / 1000) + 800 });
+  assert.equal((await call("/api/jobs", { c: mine })).status, 200);
+
+  const out = await call("/logout", { c: mine });
+  assert.equal(out.status, 303);
+
+  // A copy of the cookie taken before sign-out is worthless now; other sessions carry on.
+  assert.equal((await call("/api/jobs", { c: mine })).status, 401);
+  assert.equal((await call("/api/jobs", { c: other })).status, 200);
+});
+
+test("an oversized body on the assistant routes is 413, not a server error", async () => {
+  for (const p of ["/api/scalvs", "/api/predict"]) {
+    const r = await call(p, { method: "POST", headers: { "x-1mind": "1", "content-type": "application/json" }, body: JSON.stringify({ text: "x".repeat(70000) }) });
+    assert.equal(r.status, 413, p);
+    assert.deepEqual(await r.json(), { error: "body too large" });
+  }
+});

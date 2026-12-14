@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { exec } from "../src/lib/jobs.js";
 import { detect, findComponents, classifyFiles, resolveBin, scriptSteps, plan, buildEnv, withoutSecrets, buildOrder, installStep, buildRepo, buildState, isSideEffect, buildSteps } from "../src/lib/builder.js";
+import { mirrorGit } from "../src/lib/child-env.js";
 import { repoDir } from "../src/lib/github.js";
 
 function tree(files) {
@@ -139,6 +140,29 @@ test("build processes do not inherit 1MIND's secrets", async () => {
     assert.equal(r.stdout.trim(), "true");
   } finally {
     delete process.env.ONEMIND_TOKEN;
+  }
+});
+
+test("build processes do not inherit a GitHub token; git on a mirror still does", async () => {
+  const names = ["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"];
+  const fake = { ...Object.fromEntries(names.map((n) => [n, "t"])), Gh_Token: "t", NPM_TOKEN: "theirs" };
+  assert.deepEqual(Object.keys(withoutSecrets(fake)).sort(), [...names, "Gh_Token"].sort());
+  // gh is git's credential helper for private mirrors, so fetch and pull need the token it reads.
+  const saved = Object.fromEntries(["GH_TOKEN", "ONEMIND_TOKEN"].map((n) => [n, process.env[n]]));
+  Object.assign(process.env, { GH_TOKEN: "t", ONEMIND_TOKEN: "s" });
+  try {
+    const seen = [];
+    await mirrorGit(async (_cmd, args, opts) => (seen.push(opts.env), { stdout: "" }), "unused", ["fetch"]);
+    assert.ok(seen.length);
+    for (const env of seen) {
+      assert.ok(!("GH_TOKEN" in env));
+      assert.ok("ONEMIND_TOKEN" in env && env.ONEMIND_TOKEN === undefined);
+    }
+  } finally {
+    for (const [n, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[n];
+      else process.env[n] = v;
+    }
   }
 });
 

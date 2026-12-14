@@ -2,6 +2,7 @@
 // confined to the workspace root before any read or write.
 import fs from "node:fs/promises";
 import path from "node:path";
+import { throughSymlink } from "../lib/symlinks.js";
 
 const MAX_FILE_BYTES = 512 * 1024;
 const MAX_FILES = 60;
@@ -33,6 +34,7 @@ export class Workspace {
     if (rel === "" || rel === ".." || rel.startsWith(".." + path.sep) || path.isAbsolute(rel)) {
       throw new WorkspaceError(`path escapes the workspace: ${relPath}`);
     }
+    if (throughSymlink(this.root, target)) throw new WorkspaceError(`path goes through a symlink: ${relPath}`);
     return target;
   }
 
@@ -99,7 +101,7 @@ export class Workspace {
       for (const e of entries) {
         const full = path.join(dir, e.name);
         if (e.isDirectory()) await walk(full);
-        else out.push(this.rel(full));
+        else if (!e.isSymbolicLink()) out.push(this.rel(full));
       }
     };
     await walk(this.root);

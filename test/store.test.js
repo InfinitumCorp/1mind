@@ -114,3 +114,29 @@ test("a wrong master key leaves sealed stores in place; damage under the right k
     if (hadCheck) fs.writeFileSync(check, hadCheck);
   }
 });
+
+test("a store that exists but cannot be read is an error, never the fallback", () => {
+  const f = path.join(DATA, "_t_unreadable.json");
+  // A directory in the file's place fails to read on every platform, root included.
+  fs.mkdirSync(f);
+  try {
+    assert.throws(() => load("_t_unreadable", {}), /_t_unreadable\.json could not be read \(EISDIR\)/);
+    assert.equal(fs.statSync(f).isDirectory(), true);
+    assert.deepEqual(load("_t_never_written", { a: 1 }), { a: 1 });
+  } finally {
+    fs.rmdirSync(f);
+  }
+});
+
+test("a store without read permission is not read as empty", { skip: process.platform === "win32" || process.getuid?.() === 0 ? "needs POSIX permissions and a non-root user" : false }, () => {
+  save("_t_noperm", { keep: true });
+  const f = path.join(DATA, "_t_noperm.json");
+  try {
+    fs.chmodSync(f, 0o000);
+    assert.throws(() => load("_t_noperm", {}), /could not be read \(EACCES\)/);
+    fs.chmodSync(f, 0o600);
+    assert.deepEqual(load("_t_noperm", null), { keep: true });
+  } finally {
+    fs.rmSync(f, { force: true });
+  }
+});

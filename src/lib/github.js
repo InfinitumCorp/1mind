@@ -5,6 +5,7 @@ import { exec } from "./jobs.js";
 import { REPOS_DIR } from "../config.js";
 import { productFor, EXCLUDED } from "./products.js";
 import { httpError } from "./http-body.js";
+import { mirrorGit } from "./child-env.js";
 
 const REPO_NAME = /^[A-Za-z0-9._-]{1,100}$/;
 export const validRepo = (n) => typeof n === "string" && REPO_NAME.test(n) && n !== "." && n !== ".." && !EXCLUDED.has(n);
@@ -126,16 +127,16 @@ export async function pullRepo(name, { exec: run }) {
   if (fs.existsSync(path.join(dir, ".git"))) {
     // Workspace clones are 1MIND-managed mirrors; anything dirty is a build byproduct.
     // Stash it (recoverable with `git stash list`) so the fast-forward can proceed.
-    const { stdout: dirty } = await run("git", ["-C", dir, "status", "--porcelain"], { capture: true, quiet: true });
+    const { stdout: dirty } = await mirrorGit(run, dir, ["status", "--porcelain"], { capture: true, quiet: true });
     if (dirty.trim()) {
-      await run("git", ["-C", dir, "stash", "push", "--include-untracked", "-m", "1mind: build byproducts before pull"]);
+      await mirrorGit(run, dir, ["stash", "push", "--include-untracked", "-m", "1mind: build byproducts before pull"]);
     }
-    await run("git", ["-C", dir, "fetch", "--prune", "origin"]);
-    await run("git", ["-C", dir, "pull", "--ff-only"]);
+    await mirrorGit(run, dir, ["fetch", "--prune", "origin"]);
+    await mirrorGit(run, dir, ["pull", "--ff-only"]);
   } else {
     await cloneInto(dir, () => run("gh", ["repo", "clone", `${o}/${name}`, dir]));
   }
-  const { stdout } = await run("git", ["-C", dir, "log", "-1", "--format=%h %s (%cr)"], { capture: true });
+  const { stdout } = await mirrorGit(run, dir, ["log", "-1", "--format=%h %s (%cr)"], { capture: true });
   invalidateRepos();
   return { head: stdout.trim() };
 }

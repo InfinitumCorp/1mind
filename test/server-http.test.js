@@ -10,6 +10,7 @@ import os from "node:os";
 import path from "node:path";
 import fs from "node:fs";
 import crypto from "node:crypto";
+import { previewPath } from "../src/lib/preview-link.js";
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")), "..");
 
@@ -263,32 +264,69 @@ test("an unparseable request target is a 400, not a crash", async () => {
   }
 });
 
-test("the preview origin serves deliverables with runnable types and hides the transcript", async () => {
+test("the preview origin serves deliverables with runnable types and hides the engine's own files", async () => {
   const dir = `preview-test-${process.pid}`;
   const root = path.join(ROOT, "workspace", "conjured", dir);
   fs.mkdirSync(path.join(root, "sub"), { recursive: true });
   fs.writeFileSync(path.join(root, "index.html"), "<p>hi</p>");
   fs.writeFileSync(path.join(root, "app.mjs"), "export default 1;");
   fs.writeFileSync(path.join(root, "transcript.jsonl"), "{}");
+  fs.writeFileSync(path.join(root, "conjure.json"), '{"intent":"internal"}');
   fs.writeFileSync(path.join(root, "sub", "index.html"), "<p>sub</p>");
+  fs.writeFileSync(path.join(root, "sub", "conjure.json"), "{}");
+  const other = `${dir}-other`;
+  const otherRoot = path.join(ROOT, "workspace", "conjured", other);
+  fs.mkdirSync(otherRoot, { recursive: true });
+  fs.writeFileSync(path.join(otherRoot, "index.html"), "<p>other</p>");
+  // A file outside the deliverables, reachable only through links planted inside them.
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), "1mind-outside-"));
+  fs.writeFileSync(path.join(outside, "index.html"), "private");
+  const linked = `${dir}-linked`;
+  const linkedRoot = path.join(ROOT, "workspace", "conjured", linked);
+  const links = process.platform !== "win32"; // Windows needs extra rights to create them
+  if (links) {
+    fs.symlinkSync(path.join(outside, "index.html"), path.join(root, "leak.html"));
+    fs.symlinkSync(outside, path.join(root, "leak-dir"));
+    fs.symlinkSync(outside, linkedRoot);
+  }
   const { previewPort, stop } = await bootServer();
-  const get = (p) => fetch(`http://127.0.0.1:${previewPort}${p}`, { redirect: "manual" });
+  const raw = (p) => fetch(`http://127.0.0.1:${previewPort}${p}`, { redirect: "manual" });
+  // bootServer() signs with ONEMIND_TOKEN=test-token, so the test can mint the console's links.
+  const link = previewPath("test-token", dir, 60).slice(0, -(dir.length + 2));
+  const get = (p) => raw(link + p);
   try {
     // preview.listen() runs just after the "online" line; wait for it.
     for (let i = 0; i < 100; i++) {
-      if (await get("/").then(() => true, () => false)) break;
+      if (await raw("/").then(() => true, () => false)) break;
       await sleep(50);
     }
     assert.equal((await get(`/${dir}/`)).status, 200);
     assert.equal((await get(`/${dir}/app.mjs`)).headers.get("content-type"), "text/javascript");
-    for (const hidden of ["transcript.jsonl", "Transcript.JSONL", "transcript.jsonl.", "sub/../transcript.jsonl"]) {
+    for (const hidden of ["transcript.jsonl", "Transcript.JSONL", "transcript.jsonl.", "sub/../transcript.jsonl", "conjure.json", "Conjure.JSON", "conjure.json.", "sub/../conjure.json", "%63onjure.json"]) {
       assert.equal((await get(`/${dir}/${hidden}`)).status, 404, hidden);
     }
+    if (links) {
+      for (const p of [`/${dir}/leak.html`, `/${dir}/leak-dir/`, `/${dir}/leak-dir/index.html`]) assert.equal((await get(p)).status, 404, p);
+      assert.equal((await raw(previewPath("test-token", linked, 60))).status, 404, "linked deliverable");
+    }
+    // Only the manifest at the deliverable's root is the engine's; deeper files are the app's.
+    assert.equal((await get(`/${dir}/sub/conjure.json`)).status, 200);
     const slash = await get(`/${dir}/sub?x=1`);
     assert.equal(slash.status, 301);
-    assert.equal(slash.headers.get("location"), `/${dir}/sub/?x=1`);
+    assert.equal(slash.headers.get("location"), `${link}/${dir}/sub/?x=1`);
+    assert.equal((await get(`/${dir}/`)).headers.get("referrer-policy"), "no-referrer");
+
+    // Knowing a folder name is not enough, and a link opens only its own deliverable.
+    for (const p of [`/${dir}/`, `/${dir}/app.mjs`, `/${other}/`]) assert.equal((await raw(p)).status, 403, p);
+    for (const p of [`/${other}/`, `/${dir}/..%2f${other}/index.html`, `/${dir}/%2e%2e%2f${other}/index.html`]) assert.equal((await get(p)).status, 403, p);
+    assert.equal((await raw(previewPath("test-token", dir, -1))).status, 403, "expired");
+    assert.equal((await raw(previewPath("wrong-secret", dir, 60))).status, 403, "forged");
+    assert.equal((await raw(previewPath("test-token", other, 60))).status, 200);
   } finally {
     await stop();
     fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(otherRoot, { recursive: true, force: true });
+    fs.rmSync(linkedRoot, { force: true });
+    fs.rmSync(outside, { recursive: true, force: true });
   }
 });
