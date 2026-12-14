@@ -13,8 +13,11 @@ export function load(name, fallback) {
   let text;
   try {
     text = fs.readFileSync(f, "utf8");
-  } catch {
-    return structuredClone(fallback);
+  } catch (e) {
+    // Only a store that was never written is empty. Returning the fallback for one that is there
+    // but unreadable (permissions, I/O error) would let the next save replace it.
+    if (e.code === "ENOENT") return structuredClone(fallback);
+    throw new Error(`${name}.json could not be read (${e.code}); the file was left untouched`, { cause: e });
   }
   const m = masterKey();
   // A sealed store without its key is not damage. Quarantining it would let the next save put the
