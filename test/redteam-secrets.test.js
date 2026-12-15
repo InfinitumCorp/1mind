@@ -78,3 +78,44 @@ test("keys on a very long line (minified bundle, one-line JSON) are found, each 
 test("the generic assignment rule still skips very long lines", () => {
   assert.deepEqual(titles(`${"var a=1;".repeat(1000)}password="${run}"`), []);
 });
+
+/** A pulled repo holding `files`, scanned with `scan()`. */
+async function withRepo(tag, files, run) {
+  const name = `zz-${tag}-test-${process.pid}`;
+  const dir = repoDir(name);
+  fs.mkdirSync(path.join(dir, ".git"), { recursive: true });
+  const logs = [];
+  const ctx = { exec: async () => ({ stdout: files.join("\0") + "\0" }), log: (l) => logs.push(l) };
+  const scan = async () => {
+    await scanSecrets(name, ctx);
+    return getFindings().filter((f) => f.target === name).map((f) => [f.location, f.status]).sort();
+  };
+  try {
+    await run({ scan, logs, write: (rel, data) => fs.writeFileSync(path.join(dir, rel), data) });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test("a file over 1 MB is scanned, not silently skipped", () =>
+  withRepo("big", ["bundle.js"], async ({ scan, write }) => {
+    write("bundle.js", `${"//filler\n".repeat(150_000)}k = "${"sk-"}${run}"\n`);
+    assert.deepEqual(await scan(), [["bundle.js:150001", "open"]]);
+  }));
+
+test("UTF-16 text files (as Windows PowerShell writes them) are scanned", () =>
+  withRepo("utf16", ["le.ps1", "be.txt"], async ({ scan, write }) => {
+    const text = `ok\r\n$key = "${"sk-"}${run}"\r\n`;
+    write("le.ps1", Buffer.from(`﻿${text}`, "utf16le"));
+    write("be.txt", Buffer.from(`﻿${text}`, "utf16le").swap16());
+    assert.deepEqual(await scan(), [["be.txt:2", "open"], ["le.ps1:2", "open"]]);
+  }));
+
+test("a file too large to scan is named in the log and keeps its earlier findings", () =>
+  withRepo("huge", ["dump.sql"], async ({ scan, write, logs }) => {
+    write("dump.sql", `k = "${"sk-"}${run}"\n`);
+    assert.deepEqual(await scan(), [["dump.sql:1", "open"]]);
+    write("dump.sql", `k = "${"sk-"}${run}"\n${"-- filler\n".repeat(1_100_000)}`);
+    assert.deepEqual(await scan(), [["dump.sql:1", "open"]]);
+    assert.ok(logs.some((l) => /not scanned.*dump\.sql/.test(l)), logs.join("\n"));
+  }));

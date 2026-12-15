@@ -189,3 +189,52 @@ test("a huge line arriving in many chunks is logged once, clipped", async () => 
   await exec(process.execPath, ["-e", script], { log: (l) => lines.push(l), quiet: true });
   assert.deepEqual(lines, ["z".repeat(2000), "after"]);
 });
+
+// A build script can leave a background process behind that still holds the output pipes.
+const leftover = (pidFile, { own = false, after = "" } = {}) => `const { spawn } = require("node:child_process");
+const c = spawn(process.execPath, ["-e", "setTimeout(() => {}, 20000)"], { stdio: "inherit", detached: ${own} });
+require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(c.pid));
+c.unref();
+console.log("done");
+${after}`;
+const pidPath = () => path.join(fs.mkdtempSync(path.join(os.tmpdir(), "1mind-jobs-")), "pid");
+
+test("a command that leaves a process holding its output still finishes", async (t) => {
+  if (process.platform === "win32") return t.skip("process groups are POSIX");
+  const pidFile = pidPath();
+  const lines = [];
+  const started = Date.now();
+  const r = await exec(process.execPath, ["-e", leftover(pidFile)], { log: (l) => lines.push(l), capture: true, quiet: true, drainMs: 300 });
+  assert.equal(r.code, 0);
+  assert.equal(r.stdout.trim(), "done");
+  assert.ok(Date.now() - started < 10000, "exec waited for the leftover process");
+  assert.ok(lines.some((l) => /left a process running/.test(l)));
+  const pid = Number(fs.readFileSync(pidFile, "utf8"));
+  assert.ok(await until(() => !alive(pid), 5000), "leftover process survived");
+});
+
+test("a leftover process in its own group cannot hold exec open", async (t) => {
+  if (process.platform === "win32") return t.skip("process groups are POSIX");
+  const pidFile = pidPath();
+  const started = Date.now();
+  try {
+    await assert.rejects(exec(process.execPath, ["-e", leftover(pidFile, { own: true, after: "process.exitCode = 4;" })], { quiet: true, drainMs: 300 }), /exited with code 4/);
+    assert.ok(Date.now() - started < 10000, "exec waited for the leftover process");
+  } finally {
+    if (fs.existsSync(pidFile)) process.kill(Number(fs.readFileSync(pidFile, "utf8")), "SIGKILL");
+  }
+});
+
+test("cancel reaches a leftover process after the command itself has exited", async (t) => {
+  if (process.platform === "win32") return t.skip("process groups are POSIX");
+  const pidFile = pidPath();
+  const ctl = new AbortController();
+  const run = exec(process.execPath, ["-e", leftover(pidFile)], { signal: ctl.signal, quiet: true, drainMs: 60000 });
+  const failed = assert.rejects(run, { name: "AbortError" });
+  assert.ok(await until(() => fs.existsSync(pidFile) && fs.readFileSync(pidFile, "utf8")));
+  await sleep(500); // the direct child is gone by now
+  const started = Date.now();
+  ctl.abort();
+  await failed;
+  assert.ok(Date.now() - started < 10000, "cancel did not stop the leftover process");
+});

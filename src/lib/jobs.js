@@ -8,6 +8,7 @@ const MAX_JOBS = 300;
 const MAX_LOG = 4000;
 const MAX_STDERR = 64 * 1024; // characters of a child's stderr kept for the caller: the end of it
 const MAX_LINE = 2000; // characters of one log line
+const DRAIN_MS = 5000; // how long a finished command's output may stay open before it is cut off
 
 export function listJobs() {
   return [...jobs.values()].reverse().map(({ log, controller, ...j }) => ({ ...j, lines: log.length }));
@@ -88,10 +89,13 @@ const children = new Set();
  * on Windows that is the cmd.exe running a package-manager shim, and npm keeps going.
  */
 function killTree(child) {
-  if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
+  if (!child.pid) return;
   if (process.platform === "win32") {
+    // taskkill walks down from a live parent; once it has exited the pid may be someone else's.
+    if (child.exitCode !== null || child.signalCode !== null) return;
     spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
   } else {
+    // The group outlives the direct child for as long as anything it started is still in it.
     try {
       process.kill(-child.pid, "SIGKILL"); // the process group (see `detached` below)
     } catch {
@@ -127,7 +131,7 @@ const aborted = () => Object.assign(new Error("The operation was aborted"), { na
  * Spawn a process, streaming output to the log. On Windows .cmd shims need a shell, so every
  * argument is checked against a conservative pattern before it is passed through.
  */
-export function exec(cmd, args = [], { cwd, log = () => {}, signal, env, capture = false, allowFail = false, quiet = false } = {}) {
+export function exec(cmd, args = [], { cwd, log = () => {}, signal, env, capture = false, allowFail = false, quiet = false, drainMs = DRAIN_MS } = {}) {
   // Only package-manager .cmd shims need a shell on Windows; git/gh are real executables.
   const win = process.platform === "win32" && SHIMS.has(cmd);
   for (const a of [cmd, ...args]) {
@@ -140,7 +144,9 @@ export function exec(cmd, args = [], { cwd, log = () => {}, signal, env, capture
     children.add(child);
     const onAbort = () => killTree(child);
     signal?.addEventListener("abort", onAbort, { once: true });
+    let drain;
     const settled = () => {
+      clearTimeout(drain);
       children.delete(child);
       signal?.removeEventListener("abort", onAbort);
     };
@@ -162,6 +168,17 @@ export function exec(cmd, args = [], { cwd, log = () => {}, signal, env, capture
     child.on("error", (e) => {
       settled();
       reject(e);
+    });
+    // "close" waits for the output pipes, and a process the command left behind (a server a
+    // build script started) holds them open for as long as it runs: the job would never end.
+    child.on("exit", () => {
+      drain = setTimeout(() => {
+        log(`${cmd} finished but left a process running; stopping it`, "error");
+        killTree(child);
+        // One that moved to its own group survives that; stop listening to it.
+        child.stdout.destroy();
+        child.stderr.destroy();
+      }, drainMs);
     });
     child.on("close", (code) => {
       settled();

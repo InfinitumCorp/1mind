@@ -15,7 +15,7 @@ GitHub (InfinitumCorp/*) ──► PULL ──► BUILD ──► RED TEAM ─�
 | **Pipeline** | Pull every repo into `workspace/repos` and build it with its own toolchain (pnpm / npm / yarn / python / gradle / cargo / go). Fleet or per-product. |
 | **Red Team** | Adversarial self-assessment of Infinitum assets: secret sweep, dependency audit, GitHub posture, external surface (DNS, TLS, headers, exposed `.git`/`.env`). Findings are triaged in place. |
 | **Conjure** | The Conjure engine, built in (`src/conjure`): one-line intent → planned, forged, verified, repaired deliverable. Previews served from a separate origin (port 4401). |
-| **Jobs** | Every long operation is a cancellable job with a live log. |
+| **Jobs** | Every long operation is a cancellable job with a live log. A process a finished command leaves running (and holding its output) is stopped after 5 seconds. |
 | **Audit** | Append-only `data/audit.jsonl` of every action, login and scan. Actions taken by a signed-in person record their Cumulus ID (`by`). |
 
 ## Run
@@ -99,6 +99,6 @@ Datasets are the v2fly `geoip.dat` and `dlc.dat` (saved as `geosite.dat`) releas
 - HttpOnly + SameSite=Lax session cookie (Lax so the Cumulus ID redirect can land), Cumulus ID sign-in (PKCE S256) with a signed, expiring session cookie, CSRF header on every state change, strict CSP, no third-party scripts. Sign-out also ends the session on the server: a copy of the cookie stops working, and the list of signed-out sessions (`data/revoked-sessions.json`, pruned as they expire) survives a restart.
 - Child processes never go through a shell except package-manager shims on Windows, whose arguments are allow-listed.
 - Git calls on `workspace/repos` run no hooks or fsmonitor command, switch off filters, credential helpers, ssh, askpass and gpg commands named by the config of the checkout or of any checked-out submodule, refuse one that sets `remote.*.uploadpack` or `core.gitProxy`, and get none of 1MIND's secrets, since a build's dependencies can write into a checkout's `.git`. Builds, the local dependency audit and the OpenClaw install also get no `GH_TOKEN` / `GITHUB_TOKEN` (or the `_ENTERPRISE_` pair); git calls keep them to fetch private repos. A build that downloads private packages needs its own variable, such as `NPM_TOKEN`. This is not isolation: builds still run as the same user as 1MIND.
-- Secrets found by the sweep are masked in findings. Lines over 4000 characters (minified bundles, one-line JSON) are checked with the vendor-prefix rules only, not the generic `password = "..."` one.
+- Secrets found by the sweep are masked in findings. Lines over 4000 characters (minified bundles, one-line JSON) are checked with the vendor-prefix rules only, not the generic `password = "..."` one. UTF-16 files with a byte-order mark are decoded and scanned. Tracked files over 10 MB, or that cannot be read, are not scanned: the job log names them and their earlier findings are kept.
 
 `npm test` runs the vendored Conjure test suite.
