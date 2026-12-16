@@ -7,7 +7,7 @@ import { loadProviderEntries } from "./llm-config.js";
 const OWN_SECRETS = ["ONEMIND_TOKEN", "INF512_MASTER_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "GEMINI_API_KEY", "GOOGLE_API_KEY", "OPENCLAW_GATEWAY_TOKEN", "AI_API_KEY", "OMNIROUTE_API_KEY", "CONJURE_PRODUCT_KEY", "BRAVE_SEARCH_API_KEY", "YANDEX_SEARCH_API_KEY"];
 
 /** GitHub tokens `gh` reads. Git on a mirror may need them (gh is its credential helper). */
-const GITHUB_TOKENS = ["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"];
+export const GITHUB_TOKENS = ["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"];
 
 /**
  * Env overrides that remove 1MIND's secrets from a child process. A build runs the repo's own
