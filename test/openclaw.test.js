@@ -4,7 +4,7 @@ import http from "node:http";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { isPrivateHost, settings, gatewayConfig, health, agents, chat, childEnv, gatewayToken, OPENCLAW_VERSION } from "../src/lib/openclaw.js";
+import { isPrivateHost, settings, gatewayConfig, health, agents, chat, childEnv, gatewayToken, gatewayLogs, gatewayLogWriter, OPENCLAW_VERSION } from "../src/lib/openclaw.js";
 
 test("only loopback and private gateway addresses are accepted", () => {
   for (const h of ["127.0.0.1", "localhost", "[::1]", "10.1.2.3", "172.16.0.1", "172.31.9.9", "192.168.1.93", "100.101.102.103", "box.tail1234.ts.net"]) assert.equal(isPrivateHost(h), true, h);
@@ -128,4 +128,36 @@ test("an empty gateway token file is replaced, never used as the token", (t) => 
     assert.equal(gatewayToken({}, file), next, "the replacement is saved");
   }
   assert.equal(gatewayToken({ OPENCLAW_GATEWAY_TOKEN: "from-env" }, file), "from-env");
+});
+
+// Made-up values, assembled here so they are not mistaken for real keys.
+const fake = (tag) => ["fake", tag, "value", "0123456789"].join("-");
+
+test("gateway log redacts every API key 1MIND passes to the gateway, not only Claude's", () => {
+  const env = { GEMINI_API_KEY: fake("gemini"), AI_API_KEY: fake("ai"), GH_TOKEN: fake("gh"), MY_LLM_KEY: fake("custom"), PATH: "/usr/bin",
+    AI_PROVIDERS_JSON: JSON.stringify([{ name: "mine", kind: "openai", baseUrl: "https://llm.example.com/v1", apiKeyEnv: "MY_LLM_KEY", smart: ["m"] }]) };
+  const w = gatewayLogWriter(env, fake("gateway"));
+  w.write(`keys ${env.GEMINI_API_KEY} ${env.AI_API_KEY} ${env.GH_TOKEN} ${env.MY_LLM_KEY} ${fake("gateway")} from ${env.PATH}\n`);
+  assert.equal(gatewayLogs(1)[0].l, "keys «redacted» «redacted» «redacted» «redacted» «token» from /usr/bin");
+});
+
+test("gateway log redacts a secret split across output chunks and keeps lines whole", () => {
+  const env = { GEMINI_API_KEY: fake("split") };
+  const w = gatewayLogWriter(env, fake("gateway"));
+  const before = gatewayLogs(1000).length;
+  w.write(`key=${env.GEMINI_API_KEY.slice(0, 9)}`);
+  assert.equal(gatewayLogs(1000).length, before, "an unfinished line is held back");
+  w.write(`${env.GEMINI_API_KEY.slice(9)} done\r\ntoken=${fake("gateway").slice(0, 7)}`);
+  w.write(`${fake("gateway").slice(7)}`);
+  w.end();
+  assert.deepEqual(gatewayLogs(2).map((x) => x.l), ["key=«redacted» done", "token=«token»"]);
+});
+
+test("gateway log holds only a bounded part of a line that never ends", () => {
+  const w = gatewayLogWriter({}, "");
+  for (let i = 0; i < 100; i++) w.write("x".repeat(10_000));
+  w.write("\nnext\n");
+  const [long, next] = gatewayLogs(2).map((x) => x.l);
+  assert.equal(long.length, 2000);
+  assert.equal(next, "next");
 });

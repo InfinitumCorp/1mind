@@ -112,18 +112,55 @@ export async function install({ exec, log }) {
 const proc = { child: null, pid: null, startedAt: null, exitedAt: null, exitCode: null, lines: [] };
 const MAX_LINES = 300;
 
-function redact(s, token) {
+/** Values of the keys and tokens in `env`, longest first so one that contains another goes whole. */
+function secretValues(env) {
+  const values = Object.keys(withoutSecrets(env)).map((k) => String(env[k] ?? "").trim());
+  // A very short value is not a key, and replacing it would garble ordinary words.
+  return values.filter((v) => v.length >= 8).sort((a, b) => b.length - a.length);
+}
+
+function redact(s, token, secrets) {
   let out = String(s);
   if (token) out = out.split(token).join("«token»");
+  for (const v of secrets) out = out.split(v).join("«redacted»");
   return out.replace(/sk-ant-[\w-]{10,}/g, "sk-ant-«redacted»");
 }
 
-function pushLines(text, token) {
-  for (const l of redact(text, token).split(/\r?\n/)) {
-    if (!l.trim()) continue;
-    proc.lines.push({ t: new Date().toISOString(), l: l.slice(0, 2000) });
-  }
+function pushLine(line, token, secrets) {
+  if (!line.trim()) return;
+  // Redact before cutting to length, or a key on the cut would keep its first half.
+  proc.lines.push({ t: new Date().toISOString(), l: redact(line, token, secrets).slice(0, 2000) });
   if (proc.lines.length > MAX_LINES) proc.lines.splice(0, proc.lines.length - MAX_LINES);
+}
+
+/** As much of an unfinished line as is held; the rest of it is dropped. */
+const MAX_PARTIAL = 65_536;
+
+/**
+ * Adds one output stream of the gateway to the log. Only whole lines are redacted and stored: a key
+ * split across two chunks would otherwise match in neither. end() stores an unfinished last line.
+ */
+export function gatewayLogWriter(env, token) {
+  const secrets = secretValues(env);
+  let partial = "";
+  const hold = (s) => {
+    partial += s.slice(0, MAX_PARTIAL - partial.length);
+  };
+  const flush = () => {
+    pushLine(partial.replace(/\r$/, ""), token, secrets);
+    partial = "";
+  };
+  return {
+    write(chunk) {
+      const [first, ...rest] = String(chunk).split("\n");
+      hold(first);
+      for (const part of rest) {
+        flush();
+        hold(part);
+      }
+    },
+    end: flush,
+  };
 }
 
 export function gatewayProcess() {
@@ -158,19 +195,26 @@ export function startGateway(env = process.env) {
   const token = gatewayToken(env);
   fs.mkdirSync(path.join(STATE, "agent-workspace"), { recursive: true });
   fs.writeFileSync(CONFIG, JSON.stringify(gatewayConfig({ port: s.port, token, model: s.model, workspace: path.join(STATE, "agent-workspace") }), null, 2) + "\n", { mode: 0o600 });
+  const passed = childEnv(env, { OPENCLAW_STATE_DIR: STATE, OPENCLAW_CONFIG_PATH: CONFIG, OPENCLAW_GATEWAY_TOKEN: token, OPENCLAW_GATEWAY_PORT: String(s.port), NO_COLOR: "1", FORCE_COLOR: "0" });
   const child = spawn(process.execPath, [BIN, "gateway", "--port", String(s.port)], {
     cwd: STATE,
-    env: childEnv(env, { OPENCLAW_STATE_DIR: STATE, OPENCLAW_CONFIG_PATH: CONFIG, OPENCLAW_GATEWAY_TOKEN: token, OPENCLAW_GATEWAY_PORT: String(s.port), NO_COLOR: "1", FORCE_COLOR: "0" }),
+    env: passed,
     windowsHide: true,
     stdio: ["ignore", "pipe", "pipe"],
   });
   Object.assign(proc, { child, pid: child.pid, startedAt: new Date().toISOString(), exitedAt: null, exitCode: null });
-  pushLines(`1mind: starting openclaw ${installedVersion()} gateway on ${s.url} (loopback, token auth)`, token);
-  child.stdout.on("data", (d) => pushLines(d, token));
-  child.stderr.on("data", (d) => pushLines(d, token));
-  child.on("error", (e) => pushLines(`1mind: gateway failed to start: ${e.message}`, token));
+  const note = gatewayLogWriter(passed, token);
+  const say = (line) => note.write(`1mind: ${line}\n`);
+  say(`starting openclaw ${installedVersion()} gateway on ${s.url} (loopback, token auth)`);
+  for (const stream of [child.stdout, child.stderr]) {
+    const out = gatewayLogWriter(passed, token);
+    stream.setEncoding("utf8"); // keeps a character split across chunks whole
+    stream.on("data", (d) => out.write(d));
+    stream.on("end", () => out.end());
+  }
+  child.on("error", (e) => say(`gateway failed to start: ${e.message}`));
   child.on("exit", (code, signal) => {
-    pushLines(`1mind: gateway exited (${signal || code})`, token);
+    say(`gateway exited (${signal || code})`);
     Object.assign(proc, { child: null, exitedAt: new Date().toISOString(), exitCode: code ?? signal });
   });
   return gatewayProcess();
