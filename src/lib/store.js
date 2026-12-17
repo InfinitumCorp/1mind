@@ -99,7 +99,7 @@ function writeAtomic(f, body) {
   const tmp = f + ".tmp";
   const fd = fs.openSync(tmp, "w");
   try {
-    fs.writeSync(fd, body);
+    fs.writeFileSync(fd, body); // writeSync may take only part of it
     fs.fsyncSync(fd);
   } finally {
     fs.closeSync(fd);
@@ -138,7 +138,7 @@ export function audit(action, detail = {}) {
   const line = m ? `${entry.ts}|${seal512(m, "audit", entry.ts, body)}` : body;
   const fd = fs.openSync(AUDIT, "a");
   try {
-    fs.writeSync(fd, line + "\n");
+    fs.writeFileSync(fd, line + "\n"); // all of it, unlike writeSync
     fs.fsyncSync(fd);
   } finally {
     fs.closeSync(fd);

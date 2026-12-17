@@ -40,6 +40,9 @@ export function startJob({ kind, title, target }, fn) {
     log: [],
     controller: new AbortController(),
   };
+  // Audited before the job exists: if the record cannot be written this throws, and a job listed
+  // as running that never started would block every later pull and build.
+  audit("job.start", { job: job.id, kind, title, target });
   jobs.set(job.id, job);
   if (jobs.size > MAX_JOBS) {
     // Evict the oldest finished jobs; never drop one that is still running.
@@ -48,7 +51,6 @@ export function startJob({ kind, title, target }, fn) {
       if (j.status !== "running") jobs.delete(id);
     }
   }
-  audit("job.start", { job: job.id, kind, title, target });
 
   const log = (line, level = "info") => {
     for (const l of String(line).split(/\r?\n/)) {
@@ -73,7 +75,13 @@ export function startJob({ kind, title, target }, fn) {
     })
     .finally(() => {
       job.endedAt = new Date().toISOString();
-      audit("job.end", { job: job.id, kind, status: job.status });
+      try {
+        audit("job.end", { job: job.id, kind, status: job.status });
+      } catch (e) {
+        // Nothing awaits this chain: a throw here would be an unhandled rejection, which ends 1MIND.
+        console.error(`job ${job.id} end could not be audited: ${e.message}`);
+        log(`audit record for the end of this job could not be written: ${e.message}`, "error");
+      }
     });
   return job;
 }

@@ -140,3 +140,30 @@ test("a store without read permission is not read as empty", { skip: process.pla
     fs.rmSync(f, { force: true });
   }
 });
+
+/** Makes fs.writeSync take only half of what it is given, as a nearly full disk can. */
+function shortWrites(t) {
+  const real = fs.writeSync;
+  t.mock.method(fs, "writeSync", (fd, data) => {
+    const buf = Buffer.from(data);
+    return real(fd, buf, 0, Math.ceil(buf.length / 2));
+  });
+}
+
+test("a short write does not truncate a saved store", (t) => {
+  const value = { records: "x".repeat(4000) };
+  shortWrites(t);
+  save("_t_short", value);
+  t.mock.restoreAll();
+  assert.deepEqual(load("_t_short", null), value);
+  fs.rmSync(path.join(DATA, "_t_short.json"));
+});
+
+test("a short write does not tear an audit entry", (t) => {
+  shortWrites(t);
+  audit("test.short", { note: "y".repeat(4000) });
+  t.mock.restoreAll();
+  const [last] = readAudit(1);
+  assert.equal(last.action, "test.short");
+  assert.equal(last.note.length, 4000);
+});

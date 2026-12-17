@@ -11,7 +11,7 @@ import crypto from "node:crypto";
 import { spawn } from "node:child_process";
 import { WORKSPACE } from "../config.js";
 import { DEFAULT_MODEL } from "../conjure/providers.js";
-import { withoutSecrets } from "./child-env.js";
+import { GITHUB_TOKENS, withoutSecrets } from "./child-env.js";
 import { readSecret, writeSecret } from "./inf512.js";
 
 export const OPENCLAW_VERSION = "2026.11.3";
@@ -177,12 +177,15 @@ export const gatewayLogs = (n = 200) => proc.lines.slice(-n);
 
 /**
  * The gateway's environment. It needs the model keys, but never 1MIND's cookie-signing secret:
- * agents can read their own environment, and that secret mints console sessions.
+ * agents can read their own environment, and that secret mints console sessions. They get no GitHub
+ * token either: it opens the operator's repositories, and no model call needs it (GitHub Copilot
+ * takes COPILOT_GITHUB_TOKEN).
  */
 export function childEnv(env, extra) {
   const out = { ...env, ...extra };
   // The gateway needs model keys, never the cookie-signing secret or the data-at-rest master key.
-  for (const k of Object.keys(out)) if (["ONEMIND_TOKEN", "INF512_MASTER_KEY"].includes(k.toUpperCase())) delete out[k];
+  const withheld = ["ONEMIND_TOKEN", "INF512_MASTER_KEY", ...GITHUB_TOKENS];
+  for (const k of Object.keys(out)) if (withheld.includes(k.toUpperCase())) delete out[k];
   return out;
 }
 
@@ -203,11 +206,13 @@ export function startGateway(env = process.env) {
     stdio: ["ignore", "pipe", "pipe"],
   });
   Object.assign(proc, { child, pid: child.pid, startedAt: new Date().toISOString(), exitedAt: null, exitCode: null });
-  const note = gatewayLogWriter(passed, token);
+  // Redaction also covers what was withheld: an agent can still print it from a file such as .env.
+  const known = { ...env, ...passed };
+  const note = gatewayLogWriter(known, token);
   const say = (line) => note.write(`1mind: ${line}\n`);
   say(`starting openclaw ${installedVersion()} gateway on ${s.url} (loopback, token auth)`);
   for (const stream of [child.stdout, child.stderr]) {
-    const out = gatewayLogWriter(passed, token);
+    const out = gatewayLogWriter(known, token);
     stream.setEncoding("utf8"); // keeps a character split across chunks whole
     stream.on("data", (d) => out.write(d));
     stream.on("end", () => out.end());

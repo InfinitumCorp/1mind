@@ -238,3 +238,42 @@ test("cancel reaches a leftover process after the command itself has exited", as
   await failed;
   assert.ok(Date.now() - started < 10000, "cancel did not stop the leftover process");
 });
+
+// A directory where the audit log belongs makes every audit write fail, as a full disk would.
+function breakAudit() {
+  const file = path.join(process.env.ONEMIND_DATA, "audit.jsonl");
+  const saved = `${file}.saved`;
+  if (fs.existsSync(file)) fs.renameSync(file, saved);
+  fs.mkdirSync(file);
+  return () => {
+    fs.rmdirSync(file);
+    if (fs.existsSync(saved)) fs.renameSync(saved, file);
+  };
+}
+
+test("a job whose start cannot be audited is refused, not left running forever", async () => {
+  let ran = false;
+  const restore = breakAudit();
+  try {
+    assert.throws(() => startJob({ kind: "pull", title: "unaudited", target: "x" }, () => (ran = true)), { code: "EISDIR" });
+  } finally {
+    restore();
+  }
+  await sleep(50);
+  assert.equal(ran, false);
+  assert.equal(listJobs().some((j) => j.title === "unaudited"), false);
+});
+
+test("an audit failure when a job ends is logged and does not crash the server", async () => {
+  let release;
+  const job = startJob({ kind: "test", title: "end unaudited" }, () => new Promise((r) => (release = r)));
+  await until(() => release);
+  const restore = breakAudit();
+  try {
+    release("done");
+    assert.ok(await until(() => getJob(job.id).log.some((e) => /audit/.test(e.l)), 5000));
+  } finally {
+    restore();
+  }
+  assert.equal(getJob(job.id).status, "ok");
+});

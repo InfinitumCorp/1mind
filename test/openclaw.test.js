@@ -161,3 +161,8 @@ test("gateway log holds only a bounded part of a line that never ends", () => {
   assert.equal(long.length, 2000);
   assert.equal(next, "next");
 });
+
+test("the gateway and its agents get no GitHub token from 1MIND", () => {
+  const env = childEnv({ GH_TOKEN: "t", GitHub_Token: "t", GH_ENTERPRISE_TOKEN: "t", GITHUB_ENTERPRISE_TOKEN: "t", COPILOT_GITHUB_TOKEN: "c", ANTHROPIC_API_KEY: "k" }, { GITHUB_TOKEN: "t" });
+  assert.deepEqual(env, { COPILOT_GITHUB_TOKEN: "c", ANTHROPIC_API_KEY: "k" });
+});
