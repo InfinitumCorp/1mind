@@ -28,6 +28,8 @@ export class OntologyObjects {
     this.objects = new Map();
     /** @type {Map<string, Map<string, { from: any, to: any, createdAt: string }>>} linkType -> id -> link */
     this.links = new Map();
+    /** Bumped on every committed mutation; query indexes are rebuilt when it changes. */
+    this.revision = 0;
   }
 
   #type(objectType) {
@@ -60,6 +62,7 @@ export class OntologyObjects {
       ? { data, version: prev.version + 1, createdAt: prev.createdAt, updatedAt: at }
       : { data, version: 1, createdAt: at, updatedAt: at };
     b.set(id, rec);
+    this.revision++;
     return structuredClone(rec);
   }
 
@@ -122,6 +125,7 @@ export class OntologyObjects {
     }
     for (const [lt, lid] of attached) this.links.get(lt).delete(lid);
     b.delete(id);
+    this.revision++;
     return { deleted: true, linksRemoved: attached.length };
   }
 
@@ -180,6 +184,7 @@ export class OntologyObjects {
       createdAt: restoring && typeof restoring.createdAt === "string" ? restoring.createdAt : this.now().toISOString(),
     };
     b.set(lid, rec);
+    this.revision++;
     return structuredClone(rec);
   }
 
@@ -187,7 +192,9 @@ export class OntologyObjects {
   unlink(linkType, fromKey, toKey) {
     const lt = this.#linkType(linkType);
     const lid = this.#linkId(lt, this.#key(this.#type(lt.from), fromKey), this.#key(this.#type(lt.to), toKey));
-    return !!this.links.get(linkType)?.delete(lid);
+    const removed = !!this.links.get(linkType)?.delete(lid);
+    if (removed) this.revision++;
+    return removed;
   }
 
   /** All links of a type, sorted by id. */

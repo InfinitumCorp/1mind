@@ -306,6 +306,19 @@ export class OntologyRegistry {
     }).filter(Boolean);
   }
 
+  /**
+   * Validate and normalise filter clauses ([{ property, op, value }]) against an object type's schema.
+   * Throws OntologyError("invalid_filter") listing every problem.
+   */
+  normalizeFilter(objectType, filter, where = "filter") {
+    const t = this.objectTypes.get(objectType);
+    if (!t) throw new OntologyError("unknown_type", `unknown object type ${JSON.stringify(objectType)}`);
+    const errs = [];
+    const out = this.#normFilter(errs, t, filter, where);
+    if (errs.length) throw new OntologyError("invalid_filter", `${where} is invalid for ${objectType}`, errs);
+    return out;
+  }
+
   getObjectType(apiName) { const v = this.objectTypes.get(apiName); return v ? structuredClone(v) : undefined; }
   getLinkType(apiName) { const v = this.linkTypes.get(apiName); return v ? structuredClone(v) : undefined; }
   getMetric(apiName) { const v = this.metrics.get(apiName); return v ? structuredClone(v) : undefined; }

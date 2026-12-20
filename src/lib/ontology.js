@@ -14,3 +14,4 @@ export {
 export { OntologyObjects, saveOntology, loadOntology } from "./ontology/objects.js";
 export { OntologyLineage, parseLineageRef, LINEAGE_KINDS } from "./ontology/lineage.js";
 export { OntologyActions, OntologyAuditLog } from "./ontology/actions.js";
+export { OntologyQuery, QUERY_LIMITS } from "./ontology/query.js";
