@@ -10,3 +10,5 @@ export {
   AGGREGATIONS,
   FILTER_OPS,
 } from "./ontology/registry.js";
+export { OntologyObjects, saveOntology, loadOntology } from "./ontology/objects.js";
+export { OntologyLineage, parseLineageRef, LINEAGE_KINDS } from "./ontology/lineage.js";
