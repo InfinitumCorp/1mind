@@ -10,3 +10,4 @@ export {
   AGGREGATIONS,
   FILTER_OPS,
 } from "./ontology/registry.js";
+export { OntologyObjects, saveOntology, loadOntology } from "./ontology/objects.js";

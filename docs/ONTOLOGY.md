@@ -11,8 +11,8 @@ Tests: `test/ontology-*.test.js` (run by `npm test`).
 | Piece | State |
 |---|---|
 | Registry: object types, link types, metrics, validation, versioning | done (`registry.js`) |
-| Object store: instances, links with cardinality, persistence | next |
-| Lineage / impact analysis | planned |
+| Object store: instances, links with cardinality, persistence | done (`objects.js`) |
+| Lineage / impact analysis | next |
 | Action types, policies, dry-run, hash-chained audit | planned |
 | Query engine (search, traversal, group-by metrics) | planned |
 | 1MIND seed domain (Mind, Memory, Goal, Conversation, Task, Tool) | planned |
@@ -71,6 +71,32 @@ give `null`, not 0.
   `unknown_type`, `unknown_metric`, `invalid_snapshot`).
 - `toJSON()` / `OntologyRegistry.fromJSON()` serialise the whole registry; loading re-validates every
   definition, so a hand-edited or damaged snapshot is refused rather than trusted.
+
+## Object store
+
+`OntologyObjects` holds instances of registered object types and the links between them
+(`src/lib/ontology/objects.js`).
+
+```js
+import { OntologyObjects, saveOntology, loadOntology } from "../src/lib/ontology.js";
+const s = new OntologyObjects(registry);
+s.put("Mind", { id: "m1", name: "Ada" });        // full validation; version 1
+s.patch("Mind", "m1", { name: "Ada L." });        // merged, re-validated; version 2 (PK cannot change)
+s.link("hasMemory", "m1", 1);                     // endpoints must exist; cardinality enforced
+s.neighbours("Mind", "m1", { direction: "out" }); // [{ linkType, direction, objectType, key, data }]
+s.delete("Memory", 1, { cascade: true });         // refused while linked, unless cascade
+saveOntology(registry, s);                        // data/ontology.json (sealed when INF512_MASTER_KEY is set)
+const { registry: r2, objects: s2 } = loadOntology(); // null if never saved
+```
+
+- Primary keys are typed: an integer key `1` and the string `"1"` are different objects.
+- Cardinality: `one-to-many` lets each target have one source (a Memory belongs to one Mind);
+  `many-to-one` lets each source have one target; `one-to-one` both; `many-to-many` no limit.
+  Linking the same pair twice is a no-op. A non-directional link between objects of one type
+  treats `(a, b)` and `(b, a)` as the same link and is followed in either direction.
+- Deprecated object or link types refuse new writes; existing data still loads from snapshots.
+- `fromJSON` / `loadOntology` re-validate every object, link endpoint and cardinality, so a
+  tampered or hand-edited file is refused rather than loaded half-valid.
 
 ## Extending
 Register new object types, links and metrics through the registry API (never by editing stored JSON);
