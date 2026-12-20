@@ -14,8 +14,8 @@ Tests: `test/ontology-*.test.js` (run by `npm test`).
 | Object store: instances, links with cardinality, persistence | done (`objects.js`) |
 | Lineage / provenance graph, impact analysis | done (`lineage.js`) |
 | Action types, policies, dry-run, hash-chained audit | done (`actions.js`) |
-| Query engine (search, traversal, group-by metrics) | next |
-| 1MIND seed domain (Mind, Memory, Goal, Conversation, Task, Tool) | planned |
+| Query engine (search, traversal, paths, group-by metrics) | done (`query.js`) |
+| 1MIND seed domain (Mind, Memory, Goal, Conversation, Task, Tool) | next |
 | HTTP / agent tool surface | planned |
 
 ## Registry
@@ -174,6 +174,31 @@ actions.register({
 - Persisted with the ontology: `saveOntology(r, objects, name, { lineage, actions })`;
   `loadOntology()` also returns `actions`. A persisted audit chain that fails verification
   (edited, removed or reordered entries) refuses to load (`audit_tampered`).
+
+## Query engine
+
+```js
+import { OntologyQuery } from "../src/lib/ontology.js";
+const q = new OntologyQuery(objects); // reads the live store; works the same after loadOntology()
+```
+
+All limits are clamped (`QUERY_LIMITS`: depth <= 6, limit <= 1000, paths <= 100, at most 10 000 objects
+visited per walk) so an agent cannot ask for an unbounded scan. Filters use the registry's
+`{ property, op, value }` clauses and are validated against the schema (`invalid_filter`).
+
+- `search(type, { filter, orderBy, limit, offset, select })` returns `{ total, items, indexed }`.
+  `orderBy` is `"prop"`, `"-prop"` or `[{ property, direction }]`; missing values sort last; ties break
+  on the primary key. `eq`/`in` clauses on scalar properties use equality indexes that are built lazily
+  and rebuilt whenever the store's `revision` changes (also after an action dry-run or rollback).
+- `traverse(type, key, { linkTypes, direction, maxDepth, limit, objectTypes })`: breadth-first walk; each
+  object is reported once at its shortest depth with `via: { linkType, direction, from }`.
+  `objectTypes` limits what is reported, not what is walked through.
+- `paths(from, to, { linkTypes, direction, maxDepth, maxPaths })`: cycle-free multi-hop paths, shortest first.
+- `aggregate(metric, { filter, groupBy, limit })`: the metric's canonical computation (`computeMetric`),
+  overall (`value`, `count`) and per group. `groupBy` entries: `"property"`,
+  `{ property, bucket: "day"|"month"|"year" }` for timestamps (UTC), or `{ linkType, direction }` to group
+  by the linked object's key (e.g. goal completion per Mind; an object with no link is in the `null` group).
+  A query can narrow rows and split them, never change how the number is computed.
 
 ## Extending
 Register new object types, links and metrics through the registry API (never by editing stored JSON);
