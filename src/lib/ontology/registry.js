@@ -92,6 +92,14 @@ function normProperty(errs, pname, p, path = `property ${pname}`) {
   return out;
 }
 
+/** Normalise one property/parameter spec ("string" or { type, ... }); throws OntologyError listing every problem. */
+export function normalizePropertySpec(spec, at = "property") {
+  const errs = [];
+  const out = normProperty(errs, at, spec, at);
+  if (errs.length) throw new OntologyError("invalid_definition", `${at} is invalid`, errs);
+  return out;
+}
+
 function normObjectType(def) {
   const errs = [];
   if (!isObj(def)) throw new OntologyError("invalid_definition", "object type must be an object");
