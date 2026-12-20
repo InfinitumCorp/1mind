@@ -12,8 +12,8 @@ Tests: `test/ontology-*.test.js` (run by `npm test`).
 |---|---|
 | Registry: object types, link types, metrics, validation, versioning | done (`registry.js`) |
 | Object store: instances, links with cardinality, persistence | done (`objects.js`) |
-| Lineage / impact analysis | next |
-| Action types, policies, dry-run, hash-chained audit | planned |
+| Lineage / provenance graph, impact analysis | done (`lineage.js`) |
+| Action types, policies, dry-run, hash-chained audit | next |
 | Query engine (search, traversal, group-by metrics) | planned |
 | 1MIND seed domain (Mind, Memory, Goal, Conversation, Task, Tool) | planned |
 | HTTP / agent tool surface | planned |
@@ -97,6 +97,41 @@ const { registry: r2, objects: s2 } = loadOntology(); // null if never saved
 - Deprecated object or link types refuse new writes; existing data still loads from snapshots.
 - `fromJSON` / `loadOntology` re-validate every object, link endpoint and cardinality, so a
   tampered or hand-edited file is refused rather than loaded half-valid.
+
+## Lineage and provenance
+
+`OntologyLineage` (`src/lib/ontology/lineage.js`) is a DAG of where data comes from and who reads it,
+at object level and field/column level. Node ids are `kind:name` or `kind:name#field`:
+
+| kind | meaning | field |
+|---|---|---|
+| `source` | upstream table, file or dataset | column |
+| `transform` | job or code that reshapes data | - |
+| `objectType`, `linkType`, `metric` | registry definitions (must be registered) | objectType property |
+| `action` | Action Type (governed write) | - |
+| `consumer` | agent, API route, dashboard | - |
+
+```js
+import { OntologyLineage } from "../src/lib/ontology.js";
+const g = new OntologyLineage(registry);
+g.syncFromRegistry();   // metric <- its key, aggregated and filtered fields; linkType <- endpoint keys
+g.addEdge("source:supabase.memories#recall_flag", "objectType:Memory#recalled", { transform: "etl.memories" });
+g.addEdge("metric:recallRate", "consumer:agent:coach");
+g.impact("source:supabase.memories#recall_flag");   // Memory#recalled, metric recallRate, agent coach
+g.provenance("consumer:agent:coach");                // everything that number is derived from
+```
+
+- Edges point downstream. Each node and edge records `createdAt`, `lastObservedAt`; re-adding an
+  edge counts another observation instead of duplicating it.
+- Edges that would close a cycle, self edges and object-to-own-field edges are refused.
+- Impact semantics: an object-level edge means "reads/produces the whole object", so a field change
+  also reaches readers of its whole object, and a whole-object change reaches readers of any field.
+  `impact()` / `provenance()` return nodes with `depth` and `via`, and take `{ maxDepth, kinds }`.
+- `syncFromRegistry()` is idempotent and drops its own derived edges when a metric definition
+  changes; hand-written edges are never touched.
+- Persisted with the ontology: `saveOntology(registry, objects, name, { lineage })`;
+  `loadOntology()` returns `{ registry, objects, lineage }` and re-validates every node, edge,
+  registry reference and acyclicity (files saved without lineage load with an empty graph).
 
 ## Extending
 Register new object types, links and metrics through the registry API (never by editing stored JSON);

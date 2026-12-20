@@ -11,6 +11,7 @@
 // Persistence: toJSON()/fromJSON() (re-validates everything), and saveOntology()/loadOntology() put
 // the registry and the objects in the repo's JSON store (src/lib/store.js, sealed when a key is set).
 import { OntologyError, OntologyRegistry, checkValue, matchesFilter } from "./registry.js";
+import { OntologyLineage } from "./lineage.js";
 import { load, save } from "../store.js";
 
 const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -275,13 +276,15 @@ function validateAs(registry, typeDef, data) {
   return tmp.validateObject(typeDef.apiName, data);
 }
 
-/** Persist a registry and its objects in the JSON store as <name>.json. */
-export function saveOntology(registry, objects, name = "ontology") {
+/** Persist a registry, its objects and (optionally) its lineage graph in the JSON store as <name>.json. */
+export function saveOntology(registry, objects, name = "ontology", { lineage } = {}) {
   if (objects && objects.registry !== registry) throw new OntologyError("invalid_input", "objects belong to another registry");
+  if (lineage && lineage.registry !== registry) throw new OntologyError("invalid_input", "lineage belongs to another registry");
   save(name, {
     format: "1mind-ontology-store/v1",
     registry: registry.toJSON(),
     objects: (objects || new OntologyObjects(registry)).toJSON(),
+    ...(lineage ? { lineage: lineage.toJSON() } : {}),
   });
 }
 
@@ -294,5 +297,6 @@ export function loadOntology(name = "ontology", opts = {}) {
   }
   const registry = OntologyRegistry.fromJSON(raw.registry, opts);
   const objects = OntologyObjects.fromJSON(registry, raw.objects, opts);
-  return { registry, objects };
+  const lineage = raw.lineage === undefined ? new OntologyLineage(registry, opts) : OntologyLineage.fromJSON(registry, raw.lineage, opts);
+  return { registry, objects, lineage };
 }
