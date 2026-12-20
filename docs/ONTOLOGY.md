@@ -13,8 +13,8 @@ Tests: `test/ontology-*.test.js` (run by `npm test`).
 | Registry: object types, link types, metrics, validation, versioning | done (`registry.js`) |
 | Object store: instances, links with cardinality, persistence | done (`objects.js`) |
 | Lineage / provenance graph, impact analysis | done (`lineage.js`) |
-| Action types, policies, dry-run, hash-chained audit | next |
-| Query engine (search, traversal, group-by metrics) | planned |
+| Action types, policies, dry-run, hash-chained audit | done (`actions.js`) |
+| Query engine (search, traversal, group-by metrics) | next |
 | 1MIND seed domain (Mind, Memory, Goal, Conversation, Task, Tool) | planned |
 | HTTP / agent tool surface | planned |
 
@@ -132,6 +132,48 @@ g.provenance("consumer:agent:coach");                // everything that number i
 - Persisted with the ontology: `saveOntology(registry, objects, name, { lineage })`;
   `loadOntology()` returns `{ registry, objects, lineage }` and re-validates every node, edge,
   registry reference and acyclicity (files saved without lineage load with an empty graph).
+
+## Actions, policies and audit
+`OntologyActions` (`src/lib/ontology/actions.js`) is the only sanctioned write path for people and
+agents. An Action Type is declarative JSON bound to one Object Type:
+
+```js
+actions.register({
+  apiName: "complete_task", objectType: "Task", target: "taskId",
+  parameters: { taskId: "string" },                       // same type specs as properties
+  preconditions: [{ property: "done", op: "eq", value: false, message: "task is already done" }],
+  policy: {
+    roles: ["owner", "agent"],                              // RBAC: any one of these
+    actor: [{ attribute: "id", op: "ne", value: "banned" }], // ABAC on actor id/roles/attributes
+    row: [{ property: "mind", op: "eq", value: { actor: "mind" } }], // target row must match
+    columns: ["done", "doneAt"],                            // only these properties may be written
+  },
+  effects: [{ op: "patch", values: { done: true, doneAt: { now: true } } }],
+});
+```
+
+- Effects: `create` (any object type, refuses an existing key), `patch` (the target), `link`,
+  `unlink`. Values are literals or expressions `{ param }`, `{ actor }`, `{ target }`,
+  `{ now: true }`, `{ const }`. Definitions are validated on registration (types, parameter refs,
+  primary-key type of `target`, columns, link types); changing one bumps its `version`.
+- `run(action, params, actor, { dryRun })` with `actor = { id, roles, attributes }`: parameters are
+  type-checked (unknown ones refused), the target loaded, policy checked, then preconditions, then the
+  effects are applied against a snapshot of the store. Any error (schema, cardinality, conflict,
+  column policy) rolls everything back. `dryRun` returns the same plan (`before`/`after` per object,
+  links) and always rolls back.
+- Result: `{ ok, outcome, plan, error?, auditSeq, auditHash }`, outcome `committed`, `dry_run`,
+  `denied` or `failed`. Denials and failed checks are returned, not thrown.
+- Audit: every run (including dry runs and denials) is appended to `OntologyAuditLog`, an
+  append-only SHA-256 hash chain: `hash = sha256(prevHash + canonicalJSON(entry without hash))`,
+  genesis `prevHash` is 64 zeros. Entries are frozen; reads return copies; `verify()` recomputes the
+  chain. Committed and denied runs are mirrored into the repo audit log (`audit.jsonl`) as
+  `ontology.action.committed|denied` with the chain seq and hash.
+- `toolDescriptors()` gives MCP-style tools (`ontology.action.<name>` with a JSON Schema input).
+- `syncLineage(lineage)` adds `action:<name> -> objectType:<T>#<prop>` (and link type) edges, so
+  `impact("action:set_goal")` shows the fields, metrics and consumers an action can affect.
+- Persisted with the ontology: `saveOntology(r, objects, name, { lineage, actions })`;
+  `loadOntology()` also returns `actions`. A persisted audit chain that fails verification
+  (edited, removed or reordered entries) refuses to load (`audit_tampered`).
 
 ## Extending
 Register new object types, links and metrics through the registry API (never by editing stored JSON);

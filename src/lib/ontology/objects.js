@@ -12,6 +12,7 @@
 // the registry and the objects in the repo's JSON store (src/lib/store.js, sealed when a key is set).
 import { OntologyError, OntologyRegistry, checkValue, matchesFilter } from "./registry.js";
 import { OntologyLineage } from "./lineage.js";
+import { OntologyActions } from "./actions.js";
 import { load, save } from "../store.js";
 
 const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -277,7 +278,10 @@ function validateAs(registry, typeDef, data) {
 }
 
 /** Persist a registry, its objects and (optionally) its lineage graph in the JSON store as <name>.json. */
-export function saveOntology(registry, objects, name = "ontology", { lineage } = {}) {
+export function saveOntology(registry, objects, name = "ontology", { lineage, actions } = {}) {
+  if (actions && (actions.registry !== registry || (objects && actions.objects !== objects))) {
+    throw new OntologyError("invalid_input", "actions belong to another registry or object store");
+  }
   if (objects && objects.registry !== registry) throw new OntologyError("invalid_input", "objects belong to another registry");
   if (lineage && lineage.registry !== registry) throw new OntologyError("invalid_input", "lineage belongs to another registry");
   save(name, {
@@ -285,6 +289,7 @@ export function saveOntology(registry, objects, name = "ontology", { lineage } =
     registry: registry.toJSON(),
     objects: (objects || new OntologyObjects(registry)).toJSON(),
     ...(lineage ? { lineage: lineage.toJSON() } : {}),
+    ...(actions ? { actions: actions.toJSON() } : {}),
   });
 }
 
@@ -298,5 +303,9 @@ export function loadOntology(name = "ontology", opts = {}) {
   const registry = OntologyRegistry.fromJSON(raw.registry, opts);
   const objects = OntologyObjects.fromJSON(registry, raw.objects, opts);
   const lineage = raw.lineage === undefined ? new OntologyLineage(registry, opts) : OntologyLineage.fromJSON(registry, raw.lineage, opts);
-  return { registry, objects, lineage };
+  // Action types and their hash-chained audit log; a tampered log refuses to load.
+  const actions = raw.actions === undefined
+    ? new OntologyActions(registry, objects, opts)
+    : OntologyActions.fromJSON(registry, objects, raw.actions, opts);
+  return { registry, objects, lineage, actions };
 }
