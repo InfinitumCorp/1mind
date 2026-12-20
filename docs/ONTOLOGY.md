@@ -1,12 +1,77 @@
-# Databricks-style Ontology
+# 1MIND Ontology (Databricks "Unity Ontology" style)
 
-The Ontology layer provides a governed registry for business data, metrics, and agent actions.
+One governed definition of what the business objects are, how they connect and how each metric is
+computed, so AI agents stop guessing where to look and how to compute answers.
 
-## Core Concepts
-- **Object Types**: Entities with schema-validated properties.
-- **Link Types**: Relationships between object types with cardinality constraints.
-- **Metrics**: Canonical KPIs computed from governed objects.
-- **Action Types**: Declarative actions bound to objects with policy checks.
+Code: `src/lib/ontology.js` (entry point) and `src/lib/ontology/`. Plain Node ESM, no dependencies.
+Tests: `test/ontology-*.test.js` (run by `npm test`).
 
-## Implementation Status
-- Phase 1: Registry and Schema Validation (In-progress)
+## Status
+
+| Piece | State |
+|---|---|
+| Registry: object types, link types, metrics, validation, versioning | done (`registry.js`) |
+| Object store: instances, links with cardinality, persistence | next |
+| Lineage / impact analysis | planned |
+| Action types, policies, dry-run, hash-chained audit | planned |
+| Query engine (search, traversal, group-by metrics) | planned |
+| 1MIND seed domain (Mind, Memory, Goal, Conversation, Task, Tool) | planned |
+| HTTP / agent tool surface | planned |
+
+## Registry
+
+```js
+import { OntologyRegistry, computeMetric } from "../src/lib/ontology.js";
+const r = new OntologyRegistry();
+r.registerObjectType({ apiName: "Goal", primaryKey: "id", properties: {
+  id: "string",
+  status: { type: "enum", values: ["open", "completed"], required: true },
+} });
+```
+
+### Object Types
+`{ apiName, displayName?, description?, primaryKey, properties, tags?, deprecated? }`
+
+- `apiName`, property names: `^[A-Za-z][A-Za-z0-9_]{0,63}$`.
+- Property types: `string` (optional `maxLength`), `integer`, `number`, `boolean`, `timestamp`
+  (ISO 8601 with zone), `enum` (`values`), `array` (`items`, no nesting), `json`.
+  A property is `"type"` or `{ type, required?, description?, ... }`.
+- The primary key must be a declared `string`/`integer` property; it is always required.
+- `deprecated: { reason, replacedBy? }` keeps the type readable but refuses new writes and new links to it.
+
+### Link Types
+`{ apiName, from, to, cardinality, directional? (default true), inverseName?, description?, tags?, deprecated? }`
+
+`cardinality` is `one-to-one`, `one-to-many`, `many-to-one` or `many-to-many`; both ends must be registered,
+non-deprecated object types.
+
+### Metrics (governed KPIs)
+Each metric has exactly one canonical, declarative computation over one object type:
+
+- `{ aggregation: "count", filter? }`
+- `{ aggregation: "sum" | "avg", property (numeric), filter? }`
+- `{ aggregation: "min" | "max", property (integer, number, timestamp or string), filter? }`
+- `{ aggregation: "ratio", numerator: { filter? }, denominator: { filter? } }` counts objects matching
+  numerator and denominator among those matching denominator.
+
+`filter` is a list of `{ property, op, value }` clauses that must all hold; `op` is one of
+`eq ne gt gte lt lte in exists`. Values are type-checked against the property at registration.
+`computeMetric(registry, apiName, objects)` evaluates it; empty `avg/min/max` and a zero ratio denominator
+give `null`, not 0.
+
+### Versioning and governance
+- Registering an identical definition is a no-op. Any change bumps `version` and appends to `history`
+  (`{ kind, apiName, version, change, at, breaking? }`).
+- Breaking changes are refused unless `{ allowBreaking: true }` is passed: removing a property, changing its
+  type or item type, making it required, adding a required property, dropping enum values, tightening
+  `maxLength`, changing the primary key, changing link endpoints/direction, tightening cardinality, and any
+  change to how a metric is computed (description/unit/tags edits are not breaking).
+- `validateObject(type, obj, { partial })` checks a write and lists every problem in
+  `OntologyError.details` (`code`: `invalid_object`, `invalid_definition`, `breaking_change`,
+  `unknown_type`, `unknown_metric`, `invalid_snapshot`).
+- `toJSON()` / `OntologyRegistry.fromJSON()` serialise the whole registry; loading re-validates every
+  definition, so a hand-edited or damaged snapshot is refused rather than trusted.
+
+## Extending
+Register new object types, links and metrics through the registry API (never by editing stored JSON);
+pick `apiName`s once, since renaming is a remove plus add (breaking).
