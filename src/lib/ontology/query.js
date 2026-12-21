@@ -126,6 +126,9 @@ export class OntologyQuery {
         property = o.property;
         direction = o.direction ?? "asc";
       }
+      if (typeof property !== "string" || !property) {
+        throw new OntologyError("invalid_query", "orderBy entries must be a property name (\"-name\" for descending) or { property, direction }");
+      }
       const p = t.properties[property];
       if (!p) throw new OntologyError("invalid_query", `orderBy: ${t.apiName} has no property ${JSON.stringify(property)}`);
       if (!ORDERABLE.has(p.type)) throw new OntologyError("invalid_query", `orderBy: ${p.type} property ${property} is not orderable`);

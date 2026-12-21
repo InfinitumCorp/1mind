@@ -210,3 +210,15 @@ test("queries give the same answers after a persistence round-trip", () => {
   assert.deepEqual(q2.aggregate("goalCompletion", { groupBy: { linkType: "pursues" } }), q.aggregate("goalCompletion", { groupBy: { linkType: "pursues" } }));
   throwsCode(() => new OntologyQuery({}), "invalid_input");
 });
+
+test("search rejects malformed orderBy entries and sorts by several keys with missing values last", () => {
+  const { q } = setup();
+  for (const bad of [[null], [{ direction: "desc" }], [42], [""], ["-"]]) {
+    throwsCode(() => q.search("Goal", { orderBy: bad }), "invalid_query");
+  }
+  assert.throws(() => q.search("Goal", { orderBy: [null] }), /orderBy entries must be/);
+  const r = q.search("Goal", { orderBy: ["status", { property: "priority", direction: "desc" }] });
+  assert.deepEqual(r.items.map((g) => g.id), ["g1", "g3", "g6", "g5", "g4", "g2"]);
+  // Descending keeps records without the property at the end.
+  assert.equal(q.search("Goal", { orderBy: "-priority" }).items.at(-1).id, "g6");
+});
