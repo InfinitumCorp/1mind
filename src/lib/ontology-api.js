@@ -64,6 +64,17 @@ export function ontologyRoutes(route, { name = "ontology", audit = () => {}, ses
   get("/api/ontology/types", async () => ({ objectTypes: state().registry.list("objectType"), linkTypes: state().registry.list("linkType"), metrics: state().registry.list("metric") }));
   get("/api/ontology/tools", async () => ({ tools: state().actions.toolDescriptors() }));
 
+  get("/api/ontology/history", async () => ({ history: state().registry.history.slice(-500) }));
+  // Deprecation is a governed schema change: owner sessions only, recorded as a version bump.
+  post("/api/ontology/deprecate/:kind/:name", async ({ kind, name: apiName }, b, req) => {
+    const actor = actorFor(req, b);
+    need(actor.roles.includes("owner"), "owner role required");
+    need(b.deprecated === null || isObj(b.deprecated), "deprecated must be { reason, replacedBy? } or null");
+    const out = state().registry.setDeprecation(kind, apiName, b.deprecated);
+    persist();
+    audit("ontology.deprecate", { kind, apiName, version: out.version, by: actor.id });
+    return out;
+  });
   post("/api/ontology/search/:type", async ({ type }, b) => state().query.search(type, b));
   get("/api/ontology/objects/:type/:key", async ({ type, key }) => {
     const rec = state().objects.get(type, decodeURIComponent(key));
@@ -104,6 +115,14 @@ export function ontologyRoutes(route, { name = "ontology", audit = () => {}, ses
     const out = state().actions.run(action, b.params ?? {}, actor, { dryRun: b.dryRun === true });
     if (out.outcome === "committed") persist();
     // Denials and failed checks are reported (and audited) rather than thrown; map to a status.
+    return Object.assign(out, { _status: out.ok ? 200 : out.outcome === "denied" ? 403 : 422 });
+  });
+  // MCP-style tool call: { name: "ontology.action.<apiName>", arguments, dryRun }. Always acts as kind "agent".
+  post("/api/ontology/tools/call", async (_p, b, req) => {
+    need(typeof b.name === "string" && b.name.startsWith("ontology.action."), 'name must be "ontology.action.<action>"');
+    need(b.arguments === undefined || isObj(b.arguments), "arguments must be an object");
+    const out = state().actions.run(b.name.slice("ontology.action.".length), b.arguments ?? {}, actorFor(req, { actorKind: "agent" }), { dryRun: b.dryRun === true });
+    if (out.outcome === "committed") persist();
     return Object.assign(out, { _status: out.ok ? 200 : out.outcome === "denied" ? 403 : 422 });
   });
   get("/api/ontology/audit", async (_p, _b, req) => {

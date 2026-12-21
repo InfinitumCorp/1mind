@@ -302,6 +302,7 @@ Mounted by `src/server.js` behind the normal sign-in and the `x-1mind: 1` CSRF h
 | `GET /api/ontology` | Overview: types (with instance counts), links, metrics, actions |
 | `GET /api/ontology/types` | Full object type, link type and metric definitions |
 | `GET /api/ontology/tools` | MCP-style tool descriptors (`ontology.action.<name>`, JSON Schema input) for agents |
+| `POST /api/ontology/tools/call` | MCP-style tool call `{name:"ontology.action.<action>", arguments, dryRun}`; always acts as kind `agent`; 403 denied / 422 failed |
 | `POST /api/ontology/search/:type` | Body `{ filter, orderBy, limit, offset, select }` |
 | `GET /api/ontology/objects/:type/:key` | One object |
 | `POST /api/ontology/objects/:type` | Schema-validated bootstrap of an instance (`{ object }`) |
@@ -324,3 +325,10 @@ the first caller of those APIs. New code can rely on the `ONEMIND` names rather 
 ## Extending
 Register new object types, links and metrics through the registry API (never by editing stored JSON);
 pick `apiName`s once, since renaming is a remove plus add (breaking).
+
+## Deprecation and schema history
+
+`registry.setDeprecation(kind, apiName, { reason, replacedBy? } | null)` deprecates (or restores with `null`) an object type, link type or metric. Each change bumps the version and is recorded in `registry.history` (`deprecated` / `restored`). Over HTTP:
+
+- `POST /api/ontology/deprecate/:kind/:name` with `{ "deprecated": { "reason": "...", "replacedBy": "..." } }` or `{ "deprecated": null }` (owner sessions only; audited as `ontology.deprecate`; state is persisted).
+- `GET /api/ontology/history` returns the last 500 schema changes.

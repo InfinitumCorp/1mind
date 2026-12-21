@@ -18,6 +18,10 @@ GitHub (InfinitumCorp/*) ──► PULL ──► BUILD ──► RED TEAM ─�
 | **Jobs** | Every long operation is a cancellable job with a live log. A process a finished command leaves running (and holding its output) is stopped after 5 seconds. |
 | **Audit** | Append-only `data/audit.jsonl` of every action, login and scan. Actions taken by a signed-in person record their Cumulus ID (`by`). |
 
+## Ontology
+
+A Databricks-style ontology (object/link/metric/action types, lineage, governed actions, query engine, `/api/ontology/*` agent surface) lives in `src/lib/ontology/`; see [docs/ONTOLOGY.md](docs/ONTOLOGY.md).
+
 ## Run
 
 ```bash

@@ -138,3 +138,29 @@ test("committed state persists to the data dir and survives a restart's reload",
   assert.ok(saved.actions.audit.entries.length >= 1);
   assert.equal(saved.actions.audit.entries.at(-1).prevHash, saved.actions.audit.entries.at(-2).hash);
 });
+
+test("deprecation is an owner-only, versioned, audited schema change visible in history", async () => {
+  const r = await post("/api/ontology/deprecate/objectType/Tool", { deprecated: { reason: "retired in test" } });
+  assert.equal(r.status, 200);
+  assert.equal(r.body.deprecated.reason, "retired in test");
+  const h = await api("/api/ontology/history");
+  assert.ok(h.body.history.some((e) => e.apiName === "Tool" && e.change === "deprecated"));
+  assert.equal((await post("/api/ontology/deprecate/objectType/Tool", { deprecated: null })).body.deprecated, null);
+  assert.equal((await post("/api/ontology/deprecate/objectType/Nope", { deprecated: null })).status, 404);
+  assert.equal((await post("/api/ontology/deprecate/widget/Tool", { deprecated: null })).status, 404);
+  assert.equal((await post("/api/ontology/deprecate/objectType/Tool", { deprecated: "x" })).status, 400);
+});
+
+test("MCP-style tools/call runs an action as an agent, supports dry run and rejects bad names", async () => {
+  await post("/api/ontology/objects/Mind", { object: { id: "mt", name: "Tool Mind", status: "active" } });
+  const args = { mindId: "mt", goalId: "gt1", title: "Via tool call" };
+  const dry = await post("/api/ontology/tools/call", { name: "ontology.action.set_goal", arguments: args, dryRun: true });
+  assert.equal(dry.body.outcome, "dry_run", JSON.stringify(dry.body));
+  assert.equal((await api("/api/ontology/objects/Goal/gt1")).status, 404);
+  const real = await post("/api/ontology/tools/call", { name: "ontology.action.set_goal", arguments: args });
+  assert.equal(real.body.outcome, "committed", JSON.stringify(real.body));
+  assert.equal((await api("/api/ontology/objects/Goal/gt1")).status, 200);
+  assert.equal((await post("/api/ontology/tools/call", { name: "set_goal", arguments: args })).status, 400);
+  assert.equal((await post("/api/ontology/tools/call", { name: "ontology.action.nope", arguments: {} })).status, 404);
+  assert.equal((await post("/api/ontology/tools/call", { name: "ontology.action.set_goal", arguments: [] })).status, 400);
+});
