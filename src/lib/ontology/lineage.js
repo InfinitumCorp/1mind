@@ -280,10 +280,14 @@ export class OntologyLineage {
       throw new OntologyError("invalid_snapshot", "not a 1mind-ontology-lineage/v1 snapshot");
     }
     const g = new OntologyLineage(registry, opts);
+    const listed = new Set();
     for (const n of json.nodes) {
       if (!isObj(n)) throw new OntologyError("invalid_snapshot", "lineage node is malformed");
+      const id = parseLineageRef(n).id;
+      if (listed.has(id)) throw new OntologyError("invalid_snapshot", `duplicate lineage node ${id}`);
+      listed.add(id);
       g.addNode(n);
-      const s = g.nodes.get(parseLineageRef(n).id);
+      const s = g.nodes.get(id);
       if (typeof n.createdAt === "string") s.createdAt = n.createdAt;
       if (typeof n.lastObservedAt === "string") s.lastObservedAt = n.lastObservedAt;
     }
