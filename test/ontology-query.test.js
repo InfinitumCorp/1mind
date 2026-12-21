@@ -241,3 +241,9 @@ test("aggregate rejects duplicate groupBy entries instead of silently merging ke
   throwsCode(() => q.aggregate("goalCount", { groupBy: ["status", { property: "status" }] }), "invalid_query");
   assert.equal(q.aggregate("goalCount", { groupBy: ["status", "priority"] }).groupBy.length, 2);
 });
+
+test("search rejects duplicate orderBy properties instead of ignoring the later direction", () => {
+  const { q } = setup();
+  throwsCode(() => q.search("Goal", { orderBy: ["status", "-status"] }), "invalid_query");
+  assert.equal(q.search("Goal", { orderBy: ["status", "-priority"] }).items.length > 0, true);
+});

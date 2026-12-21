@@ -117,7 +117,7 @@ export class OntologyQuery {
   #orderBy(t, orderBy) {
     if (orderBy === undefined) return [];
     const list = Array.isArray(orderBy) ? orderBy : [orderBy];
-    return list.map((o) => {
+    const parsed = list.map((o) => {
       let property, direction = "asc";
       if (typeof o === "string") {
         property = o.startsWith("-") ? o.slice(1) : o;
@@ -135,6 +135,9 @@ export class OntologyQuery {
       if (direction !== "asc" && direction !== "desc") throw new OntologyError("invalid_query", "orderBy direction must be asc or desc");
       return { property, direction };
     });
+    const dup = parsed.find((o, i) => parsed.findIndex((x) => x.property === o.property) !== i);
+    if (dup) throw new OntologyError("invalid_query", `orderBy: duplicate property ${JSON.stringify(dup.property)}`);
+    return parsed;
   }
 
   #select(t, select) {
