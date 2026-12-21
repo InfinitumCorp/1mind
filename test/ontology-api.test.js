@@ -138,3 +138,15 @@ test("committed state persists to the data dir and survives a restart's reload",
   assert.ok(saved.actions.audit.entries.length >= 1);
   assert.equal(saved.actions.audit.entries.at(-1).prevHash, saved.actions.audit.entries.at(-2).hash);
 });
+
+test("deprecation is an owner-only, versioned, audited schema change visible in history", async () => {
+  const r = await post("/api/ontology/deprecate/objectType/Tool", { deprecated: { reason: "retired in test" } });
+  assert.equal(r.status, 200);
+  assert.equal(r.body.deprecated.reason, "retired in test");
+  const h = await api("/api/ontology/history");
+  assert.ok(h.body.history.some((e) => e.apiName === "Tool" && e.change === "deprecated"));
+  assert.equal((await post("/api/ontology/deprecate/objectType/Tool", { deprecated: null })).body.deprecated, null);
+  assert.equal((await post("/api/ontology/deprecate/objectType/Nope", { deprecated: null })).status, 404);
+  assert.equal((await post("/api/ontology/deprecate/widget/Tool", { deprecated: null })).status, 404);
+  assert.equal((await post("/api/ontology/deprecate/objectType/Tool", { deprecated: "x" })).status, 400);
+});

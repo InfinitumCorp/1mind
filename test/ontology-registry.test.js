@@ -220,3 +220,19 @@ test("inherited Object.prototype names are not properties", async () => {
   assert.equal(code(() => q.search("G", { orderBy: "toString" })), "invalid_query");
   assert.equal(code(() => q.search("G", { filter: [{ property: "constructor", op: "eq", value: 1 }] })), "invalid_filter");
 });
+
+test("setDeprecation deprecates and restores with version bumps and history", () => {
+  const r = new OntologyRegistry();
+  r.registerObjectType({ apiName: "Old", primaryKey: "id", properties: { id: { type: "string", required: true } } });
+  r.registerObjectType({ apiName: "New", primaryKey: "id", properties: { id: { type: "string", required: true } } });
+  const d = r.setDeprecation("objectType", "Old", { reason: "superseded", replacedBy: "New" });
+  assert.equal(d.version, 2);
+  assert.equal(d.deprecated.replacedBy, "New");
+  assert.equal(r.setDeprecation("objectType", "Old", { reason: "superseded", replacedBy: "New" }).version, 2, "idempotent");
+  assert.equal(r.setDeprecation("objectType", "Old", null).version, 3);
+  assert.deepEqual(r.history.filter((h) => h.apiName === "Old").map((h) => h.change), ["created", "deprecated", "restored"]);
+  assert.throws(() => r.setDeprecation("objectType", "Nope", null), { code: "not_found" });
+  assert.throws(() => r.setDeprecation("widget", "Old", null), { code: "unknown_kind" });
+  assert.throws(() => r.setDeprecation("objectType", "Old", { reason: "x", replacedBy: "Missing" }), { code: "invalid_definition" });
+  assert.throws(() => r.setDeprecation("objectType", "Old", { reason: "" }), { code: "invalid_definition" });
+});

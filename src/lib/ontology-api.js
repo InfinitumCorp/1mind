@@ -64,6 +64,17 @@ export function ontologyRoutes(route, { name = "ontology", audit = () => {}, ses
   get("/api/ontology/types", async () => ({ objectTypes: state().registry.list("objectType"), linkTypes: state().registry.list("linkType"), metrics: state().registry.list("metric") }));
   get("/api/ontology/tools", async () => ({ tools: state().actions.toolDescriptors() }));
 
+  get("/api/ontology/history", async () => ({ history: state().registry.history.slice(-500) }));
+  // Deprecation is a governed schema change: owner sessions only, recorded as a version bump.
+  post("/api/ontology/deprecate/:kind/:name", async ({ kind, name: apiName }, b, req) => {
+    const actor = actorFor(req, b);
+    need(actor.roles.includes("owner"), "owner role required");
+    need(b.deprecated === null || isObj(b.deprecated), "deprecated must be { reason, replacedBy? } or null");
+    const out = state().registry.setDeprecation(kind, apiName, b.deprecated);
+    persist();
+    audit("ontology.deprecate", { kind, apiName, version: out.version, by: actor.id });
+    return out;
+  });
   post("/api/ontology/search/:type", async ({ type }, b) => state().query.search(type, b));
   get("/api/ontology/objects/:type/:key", async ({ type, key }) => {
     const rec = state().objects.get(type, decodeURIComponent(key));

@@ -194,6 +194,30 @@ export class OntologyRegistry {
     }, opts);
   }
 
+  /**
+   * Deprecate (or, with deprecated: null, restore) a definition. Records a version bump in history.
+   * @param {"objectType"|"linkType"|"metric"} kind
+   * @param {{ reason: string, replacedBy?: string } | null} deprecated
+   */
+  setDeprecation(kind, apiName, deprecated) {
+    const map = { objectType: this.objectTypes, linkType: this.linkTypes, metric: this.metrics }[kind];
+    if (!map) throw new OntologyError("unknown_kind", `kind must be objectType, linkType or metric (got ${JSON.stringify(kind)})`);
+    const prev = map.get(apiName);
+    if (!prev) throw new OntologyError("not_found", `${kind} ${apiName} is not registered`);
+    const errs = [];
+    const dep = deprecated === null ? null : normDeprecation(errs, deprecated);
+    if (deprecated !== null && !dep) errs.push("deprecated must be { reason, replacedBy? } or null");
+    if (dep?.replacedBy && !map.has(dep.replacedBy)) errs.push(`replacedBy ${dep.replacedBy} is not a registered ${kind}`);
+    if (errs.length) throw new OntologyError("invalid_definition", `invalid deprecation for ${apiName}`, errs);
+    const { version, createdAt, updatedAt, ...def } = prev;
+    if (canon(def.deprecated ?? null) === canon(dep)) return structuredClone(prev);
+    const at = this.now().toISOString();
+    const entry = { ...def, deprecated: dep, version: version + 1, createdAt, updatedAt: at };
+    map.set(apiName, entry);
+    this.history.push({ kind, apiName, version: version + 1, change: dep ? "deprecated" : "restored", at });
+    return structuredClone(entry);
+  }
+
   /** Register or update a Link Type between two registered Object Types. */
   registerLinkType(def, opts = {}) {
     const errs = [];

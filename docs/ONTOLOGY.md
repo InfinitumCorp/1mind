@@ -324,3 +324,10 @@ the first caller of those APIs. New code can rely on the `ONEMIND` names rather 
 ## Extending
 Register new object types, links and metrics through the registry API (never by editing stored JSON);
 pick `apiName`s once, since renaming is a remove plus add (breaking).
+
+## Deprecation and schema history
+
+`registry.setDeprecation(kind, apiName, { reason, replacedBy? } | null)` deprecates (or restores with `null`) an object type, link type or metric. Each change bumps the version and is recorded in `registry.history` (`deprecated` / `restored`). Over HTTP:
+
+- `POST /api/ontology/deprecate/:kind/:name` with `{ "deprecated": { "reason": "...", "replacedBy": "..." } }` or `{ "deprecated": null }` (owner sessions only; audited as `ontology.deprecate`; state is persisted).
+- `GET /api/ontology/history` returns the last 500 schema changes.
