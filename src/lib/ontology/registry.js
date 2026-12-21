@@ -104,7 +104,8 @@ function normObjectType(def) {
   const errs = [];
   if (!isObj(def)) throw new OntologyError("invalid_definition", "object type must be an object");
   checkName(errs, "apiName", def.apiName);
-  const properties = {};
+  // Null prototype: names like "constructor" or "toString" must not resolve to inherited members.
+  const properties = Object.create(null);
   if (!isObj(def.properties) || !Object.keys(def.properties).length) {
     errs.push("properties must be a non-empty object");
   } else {
@@ -115,7 +116,7 @@ function normObjectType(def) {
     }
   }
   const pk = def.primaryKey;
-  if (typeof pk !== "string" || !(pk in (def.properties || {}))) {
+  if (typeof pk !== "string" || !Object.hasOwn(def.properties || {}, pk)) {
     errs.push(`primaryKey must name a declared property (got ${JSON.stringify(pk)})`);
   } else if (properties[pk]) {
     if (!["string", "integer"].includes(properties[pk].type)) errs.push("primaryKey property must be string or integer");
