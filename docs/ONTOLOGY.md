@@ -15,8 +15,8 @@ Tests: `test/ontology-*.test.js` (run by `npm test`).
 | Lineage / provenance graph, impact analysis | done (`lineage.js`) |
 | Action types, policies, dry-run, hash-chained audit | done (`actions.js`) |
 | Query engine (search, traversal, paths, group-by metrics) | done (`query.js`) |
-| 1MIND seed domain (Mind, Memory, Goal, Conversation, Task, Tool) | next |
-| HTTP / agent tool surface | planned |
+| 1MIND seed domain (Mind, Memory, Goal, Conversation, Task, Tool) | done (`seed.js`) |
+| HTTP / agent tool surface (`/api/ontology/*`) | done (`src/lib/ontology-api.js`) |
 
 ## Registry
 
@@ -199,6 +199,127 @@ visited per walk) so an agent cannot ask for an unbounded scan. Filters use the 
   `{ property, bucket: "day"|"month"|"year" }` for timestamps (UTC), or `{ linkType, direction }` to group
   by the linked object's key (e.g. goal completion per Mind; an object with no link is in the `null` group).
   A query can narrow rows and split them, never change how the number is computed.
+
+## 1MIND seed domain
+
+The product's own domain is seeded from code (`src/lib/ontology/seed.js`), so every install starts with
+the same governed definitions and no hand-written JSON:
+
+```js
+import { buildOneMindOntology, loadOrSeedOneMindOntology, ONEMIND } from "../src/lib/ontology.js";
+const env = buildOneMindOntology();            // fresh { registry, objects, actions, lineage, query }
+const live = loadOrSeedOneMindOntology("ontology"); // load the saved one, or seed + save on first use
+```
+
+`loadOrSeedOneMindOntology(name)` returns the same five parts plus `seeded` (`true` only on the first
+run). `buildOneMindOntology({ registry, objects, actions, lineage })` adds the domain to existing
+instances; re-running it on an already-seeded registry is a no-op (no version bumps, same history).
+`ONEMIND` holds the stable apiNames (`ONEMIND.objectTypes.mind`, `ONEMIND.links.mindHasMemory`, ...).
+The seed registers definitions only, never sample instances.
+
+### Object types
+
+| Type | Primary key | Properties (required in **bold**) |
+|---|---|---|
+| `Mind` (display: Mind / Persona) | `id` string | **`name`**, **`status`** (`active`/`paused`/`archived`), `persona`, `owner`, `createdAt`, `lastGoalSetAt`, `tags` |
+| `Memory` | `id` string | **`content`**, **`kind`** (`fact`/`preference`/`episode`/`insight`), `importance` (1-5), `recalledCount`, `lastRecalledAt`, `consolidated`, `consolidatedAt`, `summary`, `createdAt` |
+| `Goal` | `id` string | **`title`**, **`status`** (`open`/`in_progress`/`completed`/`abandoned`), `description`, `priority`, `createdAt`, `completedAt`, `createdBy` |
+| `Task` | `id` string | **`title`**, **`status`** (`todo`/`in_progress`/`blocked`/`done`), `priority`, `dueAt`, `completedAt`, `outcome`, `createdAt` |
+| `Conversation` | `id` string | **`startedAt`**, `title`, `channel` (`web`/`api`/`voice`), `endedAt`, `messageCount`, `summary` |
+| `Tool` | `id` string | **`name`**, **`enabled`**, `category` (`search`/`memory`/`code`/`messaging`/`other`), `description`, `version`, `invocationCount`, `lastUsedAt` |
+
+### Link types
+
+| Link | From -> To | Cardinality | Meaning |
+|---|---|---|---|
+| `Mind_has_Memory` | Mind -> Memory | one-to-many | a Mind has many Memories; each Memory belongs to one Mind |
+| `Mind_pursues_Goal` | Mind -> Goal | one-to-many | a Mind pursues many Goals; each Goal belongs to one Mind |
+| `Goal_decomposed_into_Task` | Goal -> Task | one-to-many | a Goal decomposes into Tasks |
+| `Conversation_with_Mind` | Conversation -> Mind | many-to-one | each Conversation is with one Mind; a Mind has many Conversations |
+| `Mind_uses_Tool` | Mind -> Tool | many-to-many | Minds and Tools are connected many-to-many (extra link so `Tool` is traversable) |
+
+### Metrics
+
+| Metric | Type | Canonical computation |
+|---|---|---|
+| `goalCompletion` | Goal, ratio | completed Goals / Goals with status `open`, `in_progress` or `completed` (`abandoned` is outside the denominator) |
+| `memoryRecall` | Memory, ratio | Memories with `recalledCount > 0` / all Memories |
+
+```js
+env.query.aggregate("goalCompletion");                                      // overall
+env.query.aggregate("goalCompletion", { groupBy: { linkType: "Mind_pursues_Goal" } }); // per Mind
+env.query.aggregate("memoryRecall", { filter: [{ property: "kind", op: "eq", value: "preference" }] });
+```
+
+### Actions
+
+Actors are `{ id, roles?, attributes? }`. All three actions allow the roles `owner`, `mind` and `agent`;
+`set_goal` also requires `attributes.kind` to be `"human"` or `"agent"` (ABAC).
+
+| Action | Bound to (target param) | Parameters | Policy | Effects |
+|---|---|---|---|---|
+| `set_goal` | Mind (`mindId`) | `goalId`*, `title`*, `priority` | roles; actor `kind` in `human`/`agent`; columns `Goal.{id,title,status,priority,createdAt,createdBy}`, `Mind.lastGoalSetAt`; precondition Mind `status = active` | create the `Goal` (`status: open`, `createdBy` = actor id, `createdAt` = now), link `Mind_pursues_Goal`, patch the Mind's `lastGoalSetAt` |
+| `complete_task` | Task (`taskId`) | `outcome` | roles; row: Task `status` in `todo`/`in_progress`/`blocked`; columns `Task.{status,completedAt,outcome}`; precondition Task `status != blocked` | patch Task `status: done`, `completedAt` = now, `outcome` |
+| `consolidate_memory` | Memory (`memoryId`) | `summary`* | roles; row: Memory `consolidated != true` (once only); columns `Memory.{consolidated,consolidatedAt,summary}`; precondition Memory `importance >= 2` | patch Memory `consolidated: true`, `consolidatedAt` = now, `summary` |
+
+`*` = required. A blocked Task passes the row rule and fails the precondition (`precondition_failed`); a
+Task that is already `done` is refused by the row rule (`policy_denied`); the same split applies to
+`consolidate_memory` (already consolidated = denied, low importance = precondition failed). Every run,
+including dry runs and denials, lands in the hash-chained audit log; `dryRun: true` returns the plan
+without committing.
+
+### Lineage
+
+`buildOneMindOntology()` seeds the graph in three layers:
+
+1. `lineage.syncFromRegistry()` - every metric depends on its type's primary key plus the properties it
+   aggregates/filters on; every link type depends on the primary keys of both ends.
+2. `actions.syncLineage(lineage)` - each action writes the fields its effects set.
+3. Domain flows from `oneMindDefinitions().lineage`:
+
+```
+source:1mind/conversation-transcripts -> transform:conversation-ingest -> objectType:Conversation
+objectType:Conversation#summary -> transform:memory-extraction -> objectType:Memory#content
+objectType:Memory#content -> transform:memory-consolidation -> objectType:Memory#summary
+objectType:Conversation#summary -> consumer:agents.conversation-responder
+objectType:Goal#status -> consumer:agents.goal-tracker
+objectType:Task#status -> consumer:agents.task-runner
+metric:goalCompletion -> consumer:agents.goal-planner
+metric:memoryRecall -> consumer:agents.memory-curator
+objectType:Memory#summary -> consumer:agents.memory-curator
+```
+
+So `impact("objectType:Memory#content")` lists the consolidation transform, `Memory#summary` and the
+memory curator agent, while `provenance("metric:goalCompletion")` shows `Goal#id`, `Goal#status` and
+`action:set_goal`. Change a field's meaning and this is the list of things to re-check.
+
+### HTTP / agent surface
+
+Mounted by `src/server.js` behind the normal sign-in and the `x-1mind: 1` CSRF header on every non-GET call. State lives in the JSON store as `ontology.json` (seeded on first use by `loadOrSeedOneMindOntology`, saved after every committed change).
+
+| Route | Purpose |
+|---|---|
+| `GET /api/ontology` | Overview: types (with instance counts), links, metrics, actions |
+| `GET /api/ontology/types` | Full object type, link type and metric definitions |
+| `GET /api/ontology/tools` | MCP-style tool descriptors (`ontology.action.<name>`, JSON Schema input) for agents |
+| `POST /api/ontology/search/:type` | Body `{ filter, orderBy, limit, offset, select }` |
+| `GET /api/ontology/objects/:type/:key` | One object |
+| `POST /api/ontology/objects/:type` | Schema-validated bootstrap of an instance (`{ object }`) |
+| `POST /api/ontology/links/:linkType` | `{ from, to }`, cardinality enforced |
+| `POST /api/ontology/traverse/:type/:key` | Neighbours, depth-limited (max 6) |
+| `POST /api/ontology/paths` | `{ from: {objectType,key}, to: {...}, maxDepth, maxPaths }` |
+| `POST /api/ontology/metrics/:metric` | Governed metric, optional `filter` and `groupBy` |
+| `GET /api/ontology/lineage/impact/:ref`, `.../provenance/:ref` | `:ref` is URL-encoded, e.g. `objectType%3AGoal%23status`; optional `?q={"maxDepth":2}` |
+| `POST /api/ontology/actions/:action` | `{ params, dryRun?, actorKind? }`; committed 200, denied 403, failed check 422 |
+| `GET /api/ontology/audit` | Hash-chained audit entries plus `verify` (`?q={"action","outcome","actor","limit"}`) |
+
+The actor is always taken from the session (`id` = Cumulus ID, roles `owner`, plus `agent` when `actorKind` is `"agent"`, `attributes.kind` = `human` or `agent`). A request body cannot supply roles. Domain errors map to 400 (invalid input/query), 404 (unknown or missing), 422 (other), with a `code` field in the JSON error.
+
+## Extending the 1MIND domain
+Add a property to an existing type (non-breaking) or a new Object Type through
+`registry.registerObjectType`, a new Link Type with `registry.registerLinkType`, a Metric with
+`registry.registerMetric`, and an Action with `actions.register` - the seed's definitions are just
+the first caller of those APIs. New code can rely on the `ONEMIND` names rather than string literals.
 
 ## Extending
 Register new object types, links and metrics through the registry API (never by editing stored JSON);
