@@ -103,6 +103,15 @@ test("policy denial and failed checks map to 403 / 422 and are audited; clients 
   assert.ok(a.body.entries.some((e) => e.outcome === "dry_run"));
 });
 
+test("audit endpoint honours and clamps the limit query", async () => {
+  const one = await api("/api/ontology/audit?q=" + encodeURIComponent(JSON.stringify({ limit: 1 })) );
+  assert.equal(one.status, 200);
+  assert.equal(one.body.entries.length, 1);
+  const bad = await api("/api/ontology/audit?q=" + encodeURIComponent(JSON.stringify({ limit: -5 })) );
+  assert.equal(bad.status, 200);
+  assert.ok(bad.body.entries.length >= 1);
+});
+
 test("search, traverse, paths and governed metric aggregation work over HTTP", async () => {
   const s = await post("/api/ontology/search/Goal", { filter: [{ property: "title", op: "eq", value: "Ship ontology" }] });
   assert.equal(s.status, 200);

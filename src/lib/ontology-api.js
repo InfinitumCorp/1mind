@@ -128,7 +128,7 @@ export function ontologyRoutes(route, { name = "ontology", audit = () => {}, ses
   get("/api/ontology/audit", async (_p, _b, req) => {
     const { actions } = state();
     const o = qs(req);
-    return { entries: actions.audit.entries({ action: o.action, outcome: o.outcome, actor: o.actor, limit: Number.isInteger(o.limit) ? o.limit : 100 }), verify: actions.audit.verify() };
+    return { entries: actions.audit.entries({ action: o.action, outcome: o.outcome, actor: o.actor, limit: Math.min(1000, Math.max(1, Number.parseInt(o.limit, 10) || 100)) }), verify: actions.audit.verify() };
   });
 
   return { reset: () => { cache = null; } };
