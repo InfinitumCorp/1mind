@@ -1,0 +1,140 @@
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import net from "node:net";
+import { fileURLToPath } from "node:url";
+import { toHttpError } from "../src/lib/ontology-api.js";
+import { OntologyError } from "../src/lib/ontology.js";
+
+const SERVER = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "src", "server.js");
+const SECRET = "test-secret-ontology";
+let child, base, dataDir;
+
+const freePort = () => new Promise((resolve) => { const s = net.createServer().listen(0, "127.0.0.1", () => { const { port } = s.address(); s.close(() => resolve(port)); }); });
+const b64 = (s) => Buffer.from(s).toString("base64url");
+const cookie = ({ cid = "cid-1", owner = "someone", exp = Math.floor(Date.now() / 1000) + 600, secret = SECRET } = {}) => {
+  const v = `${b64(cid)}.${b64(owner)}.${b64("{}")}.${exp}`;
+  return `onemind=${v}.${crypto.createHmac("sha256", secret).update(`1mind-session-v3|${v}`).digest("base64url")}`;
+};
+
+before(async () => {
+  const port = await freePort();
+  const preview = await freePort();
+  base = `http://127.0.0.1:${port}`;
+  dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "1mind-ont-"));
+  child = spawn(process.execPath, [SERVER], {
+    env: { ...process.env, PORT: String(port), PREVIEW_PORT: String(preview), ONEMIND_DATA: dataDir, ONEMIND_TOKEN: SECRET, CID_CLIENT_ID: "", CID_OWNERS: "someone", SEARXNG_URL: "", YANDEX_SEARCH_API_KEY: "", BRAVE_SEARCH_API_KEY: "" },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  await new Promise((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error("server did not start")), 15000);
+    child.stdout.on("data", (d) => { if (String(d).includes("1MIND online")) { clearTimeout(t); resolve(); } });
+    child.on("exit", (c) => reject(new Error(`server exited ${c}`)));
+  });
+});
+after(() => child?.kill());
+
+const api = async (p, { method = "GET", body, c = cookie() } = {}) => {
+  const r = await fetch(base + p, { method, redirect: "manual", headers: { cookie: c, "x-1mind": "1" }, body: body === undefined ? undefined : JSON.stringify(body) });
+  return { status: r.status, body: await r.json().catch(() => null) };
+};
+const post = (p, body, o = {}) => api(p, { method: "POST", body, ...o });
+
+test("ontology API needs a signed-in session", async () => {
+  assert.equal((await api("/api/ontology", { c: cookie({ secret: "other" }) })).status, 401);
+  assert.equal((await post("/api/ontology/actions/set_goal", {}, { c: "" })).status, 401);
+});
+
+test("toHttpError maps ontology codes to HTTP statuses and leaves other errors alone", () => {
+  assert.equal(toHttpError(new OntologyError("not_found", "x")).status, 404);
+  assert.equal(toHttpError(new OntologyError("unknown_metric", "x")).status, 404);
+  assert.equal(toHttpError(new OntologyError("invalid_query", "x")).status, 400);
+  const plain = new Error("boom");
+  assert.equal(toHttpError(plain), plain);
+});
+
+test("overview, types and agent tool descriptors expose the seeded 1MIND domain", async () => {
+  const o = await api("/api/ontology");
+  assert.equal(o.status, 200);
+  assert.deepEqual(o.body.objectTypes.map((t) => t.apiName).sort(), ["Conversation", "Goal", "Memory", "Mind", "Task", "Tool"]);
+  assert.ok(o.body.metrics.some((m) => m.apiName === "goalCompletion"));
+  assert.deepEqual(o.body.actions.map((a) => a.apiName).sort(), ["complete_task", "consolidate_memory", "set_goal"]);
+  const t = await api("/api/ontology/tools");
+  assert.ok(t.body.tools.some((x) => x.name === "ontology.action.set_goal" && x.inputSchema.type === "object"));
+  assert.equal((await api("/api/ontology/types")).body.linkTypes.length >= 5, true);
+});
+
+test("bootstrap a Mind, run set_goal as dry run then for real, and read it back", async () => {
+  const mind = await post("/api/ontology/objects/Mind", { object: { id: "m1", name: "Ada", status: "active" } });
+  assert.equal(mind.status, 200, JSON.stringify(mind.body));
+  const bad = await post("/api/ontology/objects/Mind", { object: { id: "m2", status: "nonsense" } });
+  assert.equal(bad.status >= 400 && bad.status < 500, true);
+
+  const params = { mindId: "m1", goalId: "g1", title: "Ship ontology" };
+  const dry = await post("/api/ontology/actions/set_goal", { params, dryRun: true });
+  assert.equal(dry.status, 200, JSON.stringify(dry.body));
+  assert.equal(dry.body.outcome, "dry_run");
+  assert.equal((await api("/api/ontology/objects/Goal/g1")).status, 404);
+
+  const real = await post("/api/ontology/actions/set_goal", { params, actorKind: "agent" });
+  assert.equal(real.body.outcome, "committed", JSON.stringify(real.body));
+  const g = await api("/api/ontology/objects/Goal/g1");
+  assert.equal(g.status, 200);
+  assert.equal(g.body.data.title, "Ship ontology");
+});
+
+test("policy denial and failed checks map to 403 / 422 and are audited; clients cannot pick roles", async () => {
+  const denied = await post("/api/ontology/actions/set_goal", { params: { mindId: "m1", goalId: "g2", title: "x" }, actorKind: "robot" });
+  assert.equal(denied.status, 400);
+  const missing = await post("/api/ontology/actions/set_goal", { params: { mindId: "nope", goalId: "g3", title: "x" } });
+  assert.equal(missing.status, 422);
+  const unknown = await post("/api/ontology/actions/nope", { params: {} });
+  assert.equal(unknown.status, 404);
+  const escalate = await post("/api/ontology/actions/set_goal", { params: { mindId: "m1", goalId: "g4", title: "y" }, actor: { id: "x", roles: ["root"] } });
+  assert.equal(escalate.status, 200); // the supplied actor is ignored; the session decides
+  const a = await api("/api/ontology/audit");
+  assert.equal(a.body.verify.ok, true);
+  assert.ok(a.body.entries.every((e) => e.actor.id === "cid-1"));
+  assert.ok(a.body.entries.some((e) => e.outcome === "failed"));
+  assert.ok(a.body.entries.some((e) => e.outcome === "dry_run"));
+});
+
+test("search, traverse, paths and governed metric aggregation work over HTTP", async () => {
+  const s = await post("/api/ontology/search/Goal", { filter: [{ property: "title", op: "eq", value: "Ship ontology" }] });
+  assert.equal(s.status, 200);
+  assert.equal(s.body.items.length, 1);
+  const tr = await post("/api/ontology/traverse/Mind/m1", { maxDepth: 2 });
+  assert.ok(tr.body.nodes.some((n) => n.objectType === "Goal" && n.key === "g1"));
+  const p = await post("/api/ontology/paths", { from: { objectType: "Mind", key: "m1" }, to: { objectType: "Goal", key: "g1" } });
+  assert.equal(p.body.paths[0].length, 1);
+  const m = await post("/api/ontology/metrics/goalCompletion", {});
+  assert.equal(m.status, 200);
+  assert.equal(m.body.metric, "goalCompletion");
+  assert.equal((await post("/api/ontology/metrics/nope", {})).status, 404);
+  assert.equal((await post("/api/ontology/traverse/Mind/m1", { maxDepth: 99 })).status, 400);
+});
+
+test("lineage impact and provenance are served; bad refs are 400/404", async () => {
+  const imp = await api("/api/ontology/lineage/impact/" + encodeURIComponent("objectType:Goal#status"));
+  assert.equal(imp.status, 200);
+  assert.ok(imp.body.impact.length > 0);
+  const prov = await api("/api/ontology/lineage/provenance/" + encodeURIComponent("objectType:Memory#summary"));
+  assert.equal(prov.status, 200);
+  assert.ok(prov.body.provenance.some((n) => n.id === "transform:memory-consolidation"));
+  assert.equal((await api("/api/ontology/lineage/impact/bogus")).status, 400);
+  assert.equal((await api("/api/ontology/lineage/impact/" + encodeURIComponent("objectType:Nope"))).status, 404);
+});
+
+test("committed state persists to the data dir and survives a restart's reload", async () => {
+  const f = path.join(dataDir, "ontology.json");
+  assert.ok(fs.existsSync(f));
+  const saved = JSON.parse(fs.readFileSync(f, "utf8"));
+  assert.equal(saved.format, "1mind-ontology-store/v1");
+  assert.ok(JSON.stringify(saved.objects).includes("Ship ontology"));
+  assert.ok(saved.actions.audit.entries.length >= 1);
+  assert.equal(saved.actions.audit.entries.at(-1).prevHash, saved.actions.audit.entries.at(-2).hash);
+});

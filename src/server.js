@@ -25,6 +25,7 @@ import { toWebRequest, sendWebResponse } from "./openclaw/openclaw.mjs";
 import { httpError, readJson } from "./lib/http-body.js";
 import { throughSymlink } from "./lib/symlinks.js";
 import { revokeSession, isRevoked } from "./lib/sessions.js";
+import { ontologyRoutes } from "./lib/ontology-api.js";
 
 // Server-side signing secret for session cookies. People never type it: they sign in with Cumulus ID.
 const SECRET = accessToken();
@@ -404,6 +405,9 @@ route("POST", "/api/search", async (_, b) => {
   }
 });
 
+// Databricks-style ontology (objects, links, metrics, lineage, governed actions): docs/ONTOLOGY.md.
+ontologyRoutes(route, { audit, session });
+
 route("GET", "/api/audit", async () => consoleAudit(500));
 route("GET", "/api/settings", async () => settingsView());
 route("POST", "/api/settings", async (_, b) => updateGeoRouting(b.geoRouting));
@@ -442,6 +446,10 @@ async function signedIn(req, res, url, cid) {
       if (out && out.controller) {
         const { controller, log, ...j } = out;
         return json(res, 202, j);
+      }
+      if (out && typeof out === "object" && "_status" in out) {
+        const { _status, ...rest } = out;
+        return json(res, _status, rest);
       }
       return json(res, 200, out);
     }
@@ -500,7 +508,7 @@ const server = http.createServer(async (req, res) => {
   } catch (e) {
     const status = e.status || 500;
     if (status === 500) console.error(e);
-    if (!res.headersSent) json(res, status, { error: e.message });
+    if (!res.headersSent) json(res, status, { error: e.message, ...(e.apiCode ? { code: e.apiCode, ...(e.details?.length ? { details: e.details } : {}) } : {}) });
   }
 });
 

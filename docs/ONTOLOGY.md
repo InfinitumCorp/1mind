@@ -16,7 +16,7 @@ Tests: `test/ontology-*.test.js` (run by `npm test`).
 | Action types, policies, dry-run, hash-chained audit | done (`actions.js`) |
 | Query engine (search, traversal, paths, group-by metrics) | done (`query.js`) |
 | 1MIND seed domain (Mind, Memory, Goal, Conversation, Task, Tool) | done (`seed.js`) |
-| HTTP / agent tool surface | next |
+| HTTP / agent tool surface (`/api/ontology/*`) | done (`src/lib/ontology-api.js`) |
 
 ## Registry
 
@@ -293,7 +293,29 @@ So `impact("objectType:Memory#content")` lists the consolidation transform, `Mem
 memory curator agent, while `provenance("metric:goalCompletion")` shows `Goal#id`, `Goal#status` and
 `action:set_goal`. Change a field's meaning and this is the list of things to re-check.
 
-### Extending the 1MIND domain
+### HTTP / agent surface
+
+Mounted by `src/server.js` behind the normal sign-in and the `x-1mind: 1` CSRF header on every non-GET call. State lives in the JSON store as `ontology.json` (seeded on first use by `loadOrSeedOneMindOntology`, saved after every committed change).
+
+| Route | Purpose |
+|---|---|
+| `GET /api/ontology` | Overview: types (with instance counts), links, metrics, actions |
+| `GET /api/ontology/types` | Full object type, link type and metric definitions |
+| `GET /api/ontology/tools` | MCP-style tool descriptors (`ontology.action.<name>`, JSON Schema input) for agents |
+| `POST /api/ontology/search/:type` | Body `{ filter, orderBy, limit, offset, select }` |
+| `GET /api/ontology/objects/:type/:key` | One object |
+| `POST /api/ontology/objects/:type` | Schema-validated bootstrap of an instance (`{ object }`) |
+| `POST /api/ontology/links/:linkType` | `{ from, to }`, cardinality enforced |
+| `POST /api/ontology/traverse/:type/:key` | Neighbours, depth-limited (max 6) |
+| `POST /api/ontology/paths` | `{ from: {objectType,key}, to: {...}, maxDepth, maxPaths }` |
+| `POST /api/ontology/metrics/:metric` | Governed metric, optional `filter` and `groupBy` |
+| `GET /api/ontology/lineage/impact/:ref`, `.../provenance/:ref` | `:ref` is URL-encoded, e.g. `objectType%3AGoal%23status`; optional `?q={"maxDepth":2}` |
+| `POST /api/ontology/actions/:action` | `{ params, dryRun?, actorKind? }`; committed 200, denied 403, failed check 422 |
+| `GET /api/ontology/audit` | Hash-chained audit entries plus `verify` (`?q={"action","outcome","actor","limit"}`) |
+
+The actor is always taken from the session (`id` = Cumulus ID, roles `owner`, plus `agent` when `actorKind` is `"agent"`, `attributes.kind` = `human` or `agent`). A request body cannot supply roles. Domain errors map to 400 (invalid input/query), 404 (unknown or missing), 422 (other), with a `code` field in the JSON error.
+
+## Extending the 1MIND domain
 Add a property to an existing type (non-breaking) or a new Object Type through
 `registry.registerObjectType`, a new Link Type with `registry.registerLinkType`, a Metric with
 `registry.registerMetric`, and an Action with `actions.register` - the seed's definitions are just
