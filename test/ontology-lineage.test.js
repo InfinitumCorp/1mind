@@ -82,6 +82,14 @@ test("cycles are refused so lineage stays a DAG", () => {
   g.addEdge("consumer:agent:recall", "source:raw"); // allowed once the path is gone
 });
 
+test("cycles through an object and its own fields are refused", () => {
+  const { g } = setup();
+  g.addEdge("objectType:Memory#text", "transform:t");
+  throwsCode(() => g.addEdge("transform:t", "objectType:Memory"), "lineage_cycle");
+  g.addEdge("transform:t", "objectType:Memory#strength"); // sibling field is a legitimate derivation
+  assert.equal(g.listEdges().length, 2);
+});
+
 test("impact analysis is field-precise and follows object-level reads", () => {
   const { g } = setup();
   g.syncFromRegistry();

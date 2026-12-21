@@ -123,13 +123,18 @@ export class OntologyLineage {
     return structuredClone(node);
   }
 
+  // Does a downstream walk from `from` reach `to`, using the same object/field expansion as impact()?
+  // An object node and its field nodes count as the same place, so T -> objectType:A closes a loop
+  // with objectType:A#x -> T even though no plain edge path connects A to A#x.
   #reaches(from, to) {
+    const t = this.nodes.get(to);
+    const tParent = t.field ? `${t.kind}:${t.name}` : null;
     const seen = new Set([from]);
     const stack = [from];
     while (stack.length) {
       const n = stack.pop();
-      if (n === to) return true;
-      for (const m of this.out.get(n) || []) if (!seen.has(m)) seen.add(m), stack.push(m);
+      if (n === to || n === tParent || (!t.field && this.fields.get(to)?.has(n))) return true;
+      for (const h of this.#hops(n, "down")) if (!seen.has(h.id)) seen.add(h.id), stack.push(h.id);
     }
     return false;
   }
