@@ -181,3 +181,11 @@ test("lineage round-trips through toJSON/fromJSON and saveOntology/loadOntology"
     for (const f of fs.readdirSync(DATA)) if (f.startsWith(name)) fs.rmSync(path.join(DATA, f), { force: true });
   }
 });
+
+test("addNode validates tags even when re-observing an existing node", () => {
+  const g = new OntologyLineage();
+  g.addNode("source:a");
+  assert.throws(() => g.addNode("source:a", { tags: "x" }), (e) => e instanceof OntologyError && e.code === "invalid_input");
+  assert.throws(() => g.addNode("source:a", { tags: [1] }), (e) => e instanceof OntologyError && e.code === "invalid_input");
+  assert.deepEqual(g.getNode("source:a").tags, []);
+});

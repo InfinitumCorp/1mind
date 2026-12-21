@@ -94,6 +94,9 @@ export class OntologyLineage {
     const r = parseLineageRef(ref);
     const m = { ...(isObj(ref) ? ref : {}), ...meta };
     this.#checkRegistry(r);
+    if (m.tags !== undefined && (!Array.isArray(m.tags) || m.tags.some((t) => typeof t !== "string"))) {
+      throw new OntologyError("invalid_input", "tags must be an array of strings");
+    }
     const at = this.now().toISOString();
     const prev = this.nodes.get(r.id);
     if (prev) {
@@ -101,9 +104,6 @@ export class OntologyLineage {
       if (typeof m.description === "string") prev.description = m.description;
       if (typeof m.owner === "string") prev.owner = m.owner;
       return structuredClone(prev);
-    }
-    if (m.tags !== undefined && (!Array.isArray(m.tags) || m.tags.some((t) => typeof t !== "string"))) {
-      throw new OntologyError("invalid_input", "tags must be an array of strings");
     }
     const node = {
       id: r.id, kind: r.kind, name: r.name, ...(r.field ? { field: r.field } : {}),
