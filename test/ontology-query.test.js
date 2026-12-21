@@ -235,3 +235,9 @@ test("timestamps are canonicalised to UTC so equal instants match and order acro
   // 12:00+03:00 is 09:00Z: before g1/g7, so a range query must not include them.
   assert.deepEqual(ids([{ property: "createdAt", op: "lt", value: "2026-12-01T12:00:00+03:00" }]), ["g3", "g5"]);
 });
+
+test("aggregate rejects duplicate groupBy entries instead of silently merging keys", () => {
+  const { q } = setup();
+  throwsCode(() => q.aggregate("goalCount", { groupBy: ["status", { property: "status" }] }), "invalid_query");
+  assert.equal(q.aggregate("goalCount", { groupBy: ["status", "priority"] }).groupBy.length, 2);
+});

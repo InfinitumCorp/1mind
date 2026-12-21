@@ -283,6 +283,8 @@ export class OntologyQuery {
     const filter = this.registry.normalizeFilter(m.objectType, opts.filter ?? []);
     const limit = intIn("limit", opts.limit, 100, 1, QUERY_LIMITS.maxLimit);
     const groupBy = (opts.groupBy === undefined ? [] : Array.isArray(opts.groupBy) ? opts.groupBy : [opts.groupBy]).map((g) => this.#groupSpec(t, g));
+    const dup = groupBy.find((g, i) => groupBy.findIndex((o) => o.name === g.name) !== i);
+    if (dup) throw new OntologyError("invalid_query", `groupBy: duplicate group ${JSON.stringify(dup.name)}`);
     const rows = this.objects.list(m.objectType, { filter });
     const base = {
       metric: m.apiName, objectType: m.objectType, aggregation: m.aggregation, unit: m.unit,
