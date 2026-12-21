@@ -222,3 +222,16 @@ test("search rejects malformed orderBy entries and sorts by several keys with mi
   // Descending keeps records without the property at the end.
   assert.equal(q.search("Goal", { orderBy: "-priority" }).items.at(-1).id, "g6");
 });
+
+test("timestamps are canonicalised to UTC so equal instants match and order across zones", () => {
+  const { s, q } = setup();
+  s.put("Goal", { id: "g7", title: "Offset", status: "open", createdAt: "2026-12-01T13:00:00+03:00" }); // == g1's instant
+  const ids = (filter) => q.search("Goal", { filter, orderBy: "id" }).items.map((g) => g.id);
+  assert.equal(q.search("Goal", { filter: [{ property: "id", op: "eq", value: "g7" }] }).items[0].createdAt, "2026-12-01T10:00:00.000Z");
+  for (const v of ["2026-12-01T10:00:00Z", "2026-12-01T10:00:00.000Z", "2026-12-01T13:00:00+03:00"]) {
+    assert.deepEqual(ids([{ property: "createdAt", op: "eq", value: v }]), ["g1", "g7"]);
+  }
+  assert.deepEqual(ids([{ property: "createdAt", op: "in", value: ["2026-12-01T13:00:00+03:00"] }]), ["g1", "g7"]);
+  // 12:00+03:00 is 09:00Z: before g1/g7, so a range query must not include them.
+  assert.deepEqual(ids([{ property: "createdAt", op: "lt", value: "2026-12-01T12:00:00+03:00" }]), ["g3", "g5"]);
+});

@@ -302,7 +302,12 @@ export class OntologyRegistry {
       } else if (p && FILTER_OPS.includes(c.op)) {
         for (const e of checkValue(p, c.value, `${at}.value`)) errs.push(e);
       }
-      return { property: c.property, op: c.op, value: c.value };
+      let value = c.value;
+      if (p && p.type === "timestamp" && !checkValue(p, value, "v").length) value = canonValue(p, value);
+      else if (p && p.type === "timestamp" && c.op === "in" && Array.isArray(value) && value.every((x) => !checkValue(p, x, "v").length)) {
+        value = value.map((x) => canonValue(p, x));
+      }
+      return { property: c.property, op: c.op, value };
     }).filter(Boolean);
   }
 
@@ -358,7 +363,7 @@ export class OntologyRegistry {
       }
       const e = checkValue(p, v, k);
       if (e.length) errs.push(...e);
-      else out[k] = structuredClone(v);
+      else out[k] = canonValue(p, v);
     }
     if (!partial) for (const [k, p] of Object.entries(t.properties)) if (p.required && obj[k] == null) errs.push(`${k} is required`);
     if (partial && t.primaryKey in obj && obj[t.primaryKey] == null) errs.push(`${t.primaryKey} is required`);
@@ -403,6 +408,11 @@ export class OntologyRegistry {
     r.history = Array.isArray(json.history) ? structuredClone(json.history) : [];
     return r;
   }
+}
+
+/** Timestamps are stored as UTC ISO strings so equal instants compare (and sort) equal as strings. */
+function canonValue(p, v) {
+  return p.type === "timestamp" ? new Date(v).toISOString() : structuredClone(v);
 }
 
 /** Problems with value v for property definition p (empty array = valid). */
