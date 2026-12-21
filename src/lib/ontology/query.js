@@ -143,7 +143,7 @@ export class OntologyQuery {
   #select(t, select) {
     if (select === undefined) return null;
     if (!Array.isArray(select)) throw new OntologyError("invalid_query", "select must be an array of property names");
-    const bad = select.filter((p) => !t.properties[p]);
+    const bad = select.filter((p) => typeof p !== "string" || !t.properties[p]);
     if (bad.length) throw new OntologyError("invalid_query", `select: ${t.apiName} has no such properties`, bad);
     return [t.primaryKey, ...select.filter((p) => p !== t.primaryKey)];
   }
@@ -330,7 +330,7 @@ export class OntologyQuery {
     if (typeof g === "string") g = { property: g };
     if (!isObj(g)) throw new OntologyError("invalid_query", "groupBy entries must be a property name or an object");
     if (g.property !== undefined) {
-      const p = t.properties[g.property];
+      const p = typeof g.property === "string" ? t.properties[g.property] : undefined;
       if (!p) throw new OntologyError("invalid_query", `groupBy: ${t.apiName} has no property ${JSON.stringify(g.property)}`);
       if (!INDEXABLE.has(p.type)) throw new OntologyError("invalid_query", `groupBy: cannot group by ${p.type} property ${g.property}`);
       if (g.bucket !== undefined) {

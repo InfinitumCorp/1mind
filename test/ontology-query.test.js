@@ -90,6 +90,7 @@ test("search filters, orders, pages and projects; filters are schema-checked", (
   throwsCode(() => q.search("Goal", { filter: [{ property: "status", op: "eq", value: "weird" }] }), "invalid_filter");
   throwsCode(() => q.search("Goal", { orderBy: "tags" }), "invalid_query");
   throwsCode(() => q.search("Goal", { select: ["nope"] }), "invalid_query");
+  throwsCode(() => q.search("Goal", { select: [["status"]] }), "invalid_query");
   throwsCode(() => q.search("Goal", { limit: QUERY_LIMITS.maxLimit + 1 }), "invalid_query");
   throwsCode(() => q.search("Nope"), "unknown_type");
 });
@@ -187,6 +188,7 @@ test("aggregate computes governed metrics overall, by property, by time bucket a
   ]);
 
   const byStatus = q.aggregate("goalCount", { groupBy: "status" });
+  throwsCode(() => q.aggregate("goalCount", { groupBy: { property: ["status"] } }), "invalid_query");
   assert.deepEqual(byStatus.groups.map((g) => [g.key.status, g.value]), [["done", 3], ["dropped", 1], ["open", 2]]);
 
   const byMonth = q.aggregate("avgPriority", { groupBy: [{ property: "createdAt", bucket: "month" }] });
