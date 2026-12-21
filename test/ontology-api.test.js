@@ -150,3 +150,17 @@ test("deprecation is an owner-only, versioned, audited schema change visible in 
   assert.equal((await post("/api/ontology/deprecate/widget/Tool", { deprecated: null })).status, 404);
   assert.equal((await post("/api/ontology/deprecate/objectType/Tool", { deprecated: "x" })).status, 400);
 });
+
+test("MCP-style tools/call runs an action as an agent, supports dry run and rejects bad names", async () => {
+  await post("/api/ontology/objects/Mind", { object: { id: "mt", name: "Tool Mind", status: "active" } });
+  const args = { mindId: "mt", goalId: "gt1", title: "Via tool call" };
+  const dry = await post("/api/ontology/tools/call", { name: "ontology.action.set_goal", arguments: args, dryRun: true });
+  assert.equal(dry.body.outcome, "dry_run", JSON.stringify(dry.body));
+  assert.equal((await api("/api/ontology/objects/Goal/gt1")).status, 404);
+  const real = await post("/api/ontology/tools/call", { name: "ontology.action.set_goal", arguments: args });
+  assert.equal(real.body.outcome, "committed", JSON.stringify(real.body));
+  assert.equal((await api("/api/ontology/objects/Goal/gt1")).status, 200);
+  assert.equal((await post("/api/ontology/tools/call", { name: "set_goal", arguments: args })).status, 400);
+  assert.equal((await post("/api/ontology/tools/call", { name: "ontology.action.nope", arguments: {} })).status, 404);
+  assert.equal((await post("/api/ontology/tools/call", { name: "ontology.action.set_goal", arguments: [] })).status, 400);
+});

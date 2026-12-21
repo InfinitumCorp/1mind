@@ -117,6 +117,14 @@ export function ontologyRoutes(route, { name = "ontology", audit = () => {}, ses
     // Denials and failed checks are reported (and audited) rather than thrown; map to a status.
     return Object.assign(out, { _status: out.ok ? 200 : out.outcome === "denied" ? 403 : 422 });
   });
+  // MCP-style tool call: { name: "ontology.action.<apiName>", arguments, dryRun }. Always acts as kind "agent".
+  post("/api/ontology/tools/call", async (_p, b, req) => {
+    need(typeof b.name === "string" && b.name.startsWith("ontology.action."), 'name must be "ontology.action.<action>"');
+    need(b.arguments === undefined || isObj(b.arguments), "arguments must be an object");
+    const out = state().actions.run(b.name.slice("ontology.action.".length), b.arguments ?? {}, actorFor(req, { actorKind: "agent" }), { dryRun: b.dryRun === true });
+    if (out.outcome === "committed") persist();
+    return Object.assign(out, { _status: out.ok ? 200 : out.outcome === "denied" ? 403 : 422 });
+  });
   get("/api/ontology/audit", async (_p, _b, req) => {
     const { actions } = state();
     const o = qs(req);

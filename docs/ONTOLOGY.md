@@ -302,6 +302,7 @@ Mounted by `src/server.js` behind the normal sign-in and the `x-1mind: 1` CSRF h
 | `GET /api/ontology` | Overview: types (with instance counts), links, metrics, actions |
 | `GET /api/ontology/types` | Full object type, link type and metric definitions |
 | `GET /api/ontology/tools` | MCP-style tool descriptors (`ontology.action.<name>`, JSON Schema input) for agents |
+| `POST /api/ontology/tools/call` | MCP-style tool call `{name:"ontology.action.<action>", arguments, dryRun}`; always acts as kind `agent`; 403 denied / 422 failed |
 | `POST /api/ontology/search/:type` | Body `{ filter, orderBy, limit, offset, select }` |
 | `GET /api/ontology/objects/:type/:key` | One object |
 | `POST /api/ontology/objects/:type` | Schema-validated bootstrap of an instance (`{ object }`) |
