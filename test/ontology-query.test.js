@@ -257,3 +257,24 @@ test("search rejects duplicate orderBy properties instead of ignoring the later 
   throwsCode(() => q.search("Goal", { orderBy: ["status", "-status"] }), "invalid_query");
   assert.equal(q.search("Goal", { orderBy: ["status", "-priority"] }).items.length > 0, true);
 });
+
+test("traverse and paths reject malformed options and unknown roots", () => {
+  const { q } = setup();
+  const ada = { objectType: "Mind", key: "ada" };
+  const bob = { objectType: "Mind", key: "bob" };
+  throwsCode(() => q.traverse("Mind", "ada", "out"), "invalid_query");
+  throwsCode(() => q.traverse("Mind", "nobody"), "not_found");
+  throwsCode(() => q.traverse("Nope", "ada"), "unknown_type");
+  throwsCode(() => q.traverse("Mind", "ada", { direction: "sideways" }), "invalid_query");
+  throwsCode(() => q.traverse("Mind", "ada", { linkTypes: "pursues" }), "invalid_query");
+  throwsCode(() => q.traverse("Mind", "ada", { linkTypes: ["nope"] }), "unknown_link_type");
+  throwsCode(() => q.traverse("Mind", "ada", { objectTypes: "Task" }), "invalid_query");
+  throwsCode(() => q.traverse("Mind", "ada", { objectTypes: ["Nope"] }), "unknown_type");
+  for (const maxDepth of [0, QUERY_LIMITS.maxDepth + 1, 1.5, "2"]) throwsCode(() => q.traverse("Mind", "ada", { maxDepth }), "invalid_query");
+  for (const limit of [0, QUERY_LIMITS.maxLimit + 1, NaN]) throwsCode(() => q.traverse("Mind", "ada", { limit }), "invalid_query");
+  throwsCode(() => q.paths(ada, "bob"), "invalid_query");
+  throwsCode(() => q.paths(ada, { objectType: "Mind", key: "nobody" }), "not_found");
+  throwsCode(() => q.paths(ada, bob, { maxPaths: QUERY_LIMITS.maxPaths + 1 }), "invalid_query");
+  throwsCode(() => q.paths(ada, bob, { maxDepth: 0 }), "invalid_query");
+  throwsCode(() => q.paths(ada, bob, { direction: "x" }), "invalid_query");
+});
