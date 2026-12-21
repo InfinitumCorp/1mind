@@ -82,6 +82,14 @@ test("cycles are refused so lineage stays a DAG", () => {
   g.addEdge("consumer:agent:recall", "source:raw"); // allowed once the path is gone
 });
 
+test("cycles through an object and its own fields are refused", () => {
+  const { g } = setup();
+  g.addEdge("objectType:Memory#text", "transform:t");
+  throwsCode(() => g.addEdge("transform:t", "objectType:Memory"), "lineage_cycle");
+  g.addEdge("transform:t", "objectType:Memory#strength"); // sibling field is a legitimate derivation
+  assert.equal(g.listEdges().length, 2);
+});
+
 test("impact analysis is field-precise and follows object-level reads", () => {
   const { g } = setup();
   g.syncFromRegistry();
@@ -165,6 +173,9 @@ test("lineage round-trips through toJSON/fromJSON and saveOntology/loadOntology"
   const bad3 = JSON.parse(JSON.stringify(g.toJSON()));
   bad3.edges.push(bad3.edges[0]);
   throwsCode(() => OntologyLineage.fromJSON(r, bad3), "invalid_snapshot");
+  const bad4 = JSON.parse(JSON.stringify(g.toJSON()));
+  bad4.nodes.push(bad4.nodes[0]);
+  throwsCode(() => OntologyLineage.fromJSON(r, bad4), "invalid_snapshot");
   throwsCode(() => OntologyLineage.fromJSON(r, { format: "x" }), "invalid_snapshot");
 
   const name = `ontology-lineage-test-${process.pid}`;
@@ -180,4 +191,12 @@ test("lineage round-trips through toJSON/fromJSON and saveOntology/loadOntology"
   } finally {
     for (const f of fs.readdirSync(DATA)) if (f.startsWith(name)) fs.rmSync(path.join(DATA, f), { force: true });
   }
+});
+
+test("addNode validates tags even when re-observing an existing node", () => {
+  const g = new OntologyLineage();
+  g.addNode("source:a");
+  assert.throws(() => g.addNode("source:a", { tags: "x" }), (e) => e instanceof OntologyError && e.code === "invalid_input");
+  assert.throws(() => g.addNode("source:a", { tags: [1] }), (e) => e instanceof OntologyError && e.code === "invalid_input");
+  assert.deepEqual(g.getNode("source:a").tags, []);
 });

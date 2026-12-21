@@ -90,8 +90,17 @@ test("search filters, orders, pages and projects; filters are schema-checked", (
   throwsCode(() => q.search("Goal", { filter: [{ property: "status", op: "eq", value: "weird" }] }), "invalid_filter");
   throwsCode(() => q.search("Goal", { orderBy: "tags" }), "invalid_query");
   throwsCode(() => q.search("Goal", { select: ["nope"] }), "invalid_query");
+  throwsCode(() => q.search("Goal", { select: [["status"]] }), "invalid_query");
   throwsCode(() => q.search("Goal", { limit: QUERY_LIMITS.maxLimit + 1 }), "invalid_query");
   throwsCode(() => q.search("Nope"), "unknown_type");
+});
+
+test("search rejects malformed limit and offset values", () => {
+  const { q } = setup();
+  for (const limit of [0, -1, 1.5, "5", null, NaN]) throwsCode(() => q.search("Goal", { limit }), "invalid_query");
+  for (const offset of [-1, 0.5, "1", null, Infinity]) throwsCode(() => q.search("Goal", { offset }), "invalid_query");
+  assert.equal(q.search("Goal", { limit: QUERY_LIMITS.maxLimit }).limit, QUERY_LIMITS.maxLimit);
+  assert.deepEqual(q.search("Goal", { offset: 1000 }).items, []);
 });
 
 test("equality indexes follow writes, deletes and action rollbacks", () => {
@@ -179,6 +188,7 @@ test("aggregate computes governed metrics overall, by property, by time bucket a
   ]);
 
   const byStatus = q.aggregate("goalCount", { groupBy: "status" });
+  throwsCode(() => q.aggregate("goalCount", { groupBy: { property: ["status"] } }), "invalid_query");
   assert.deepEqual(byStatus.groups.map((g) => [g.key.status, g.value]), [["done", 3], ["dropped", 1], ["open", 2]]);
 
   const byMonth = q.aggregate("avgPriority", { groupBy: [{ property: "createdAt", bucket: "month" }] });
@@ -209,4 +219,62 @@ test("queries give the same answers after a persistence round-trip", () => {
   assert.deepEqual(q2.traverse("Mind", "ada", { maxDepth: 3 }), q.traverse("Mind", "ada", { maxDepth: 3 }));
   assert.deepEqual(q2.aggregate("goalCompletion", { groupBy: { linkType: "pursues" } }), q.aggregate("goalCompletion", { groupBy: { linkType: "pursues" } }));
   throwsCode(() => new OntologyQuery({}), "invalid_input");
+});
+
+test("search rejects malformed orderBy entries and sorts by several keys with missing values last", () => {
+  const { q } = setup();
+  for (const bad of [[null], [{ direction: "desc" }], [42], [""], ["-"]]) {
+    throwsCode(() => q.search("Goal", { orderBy: bad }), "invalid_query");
+  }
+  assert.throws(() => q.search("Goal", { orderBy: [null] }), /orderBy entries must be/);
+  const r = q.search("Goal", { orderBy: ["status", { property: "priority", direction: "desc" }] });
+  assert.deepEqual(r.items.map((g) => g.id), ["g1", "g3", "g6", "g5", "g4", "g2"]);
+  // Descending keeps records without the property at the end.
+  assert.equal(q.search("Goal", { orderBy: "-priority" }).items.at(-1).id, "g6");
+});
+
+test("timestamps are canonicalised to UTC so equal instants match and order across zones", () => {
+  const { s, q } = setup();
+  s.put("Goal", { id: "g7", title: "Offset", status: "open", createdAt: "2026-12-01T13:00:00+03:00" }); // == g1's instant
+  const ids = (filter) => q.search("Goal", { filter, orderBy: "id" }).items.map((g) => g.id);
+  assert.equal(q.search("Goal", { filter: [{ property: "id", op: "eq", value: "g7" }] }).items[0].createdAt, "2026-12-01T10:00:00.000Z");
+  for (const v of ["2026-12-01T10:00:00Z", "2026-12-01T10:00:00.000Z", "2026-12-01T13:00:00+03:00"]) {
+    assert.deepEqual(ids([{ property: "createdAt", op: "eq", value: v }]), ["g1", "g7"]);
+  }
+  assert.deepEqual(ids([{ property: "createdAt", op: "in", value: ["2026-12-01T13:00:00+03:00"] }]), ["g1", "g7"]);
+  // 12:00+03:00 is 09:00Z: before g1/g7, so a range query must not include them.
+  assert.deepEqual(ids([{ property: "createdAt", op: "lt", value: "2026-12-01T12:00:00+03:00" }]), ["g3", "g5"]);
+});
+
+test("aggregate rejects duplicate groupBy entries instead of silently merging keys", () => {
+  const { q } = setup();
+  throwsCode(() => q.aggregate("goalCount", { groupBy: ["status", { property: "status" }] }), "invalid_query");
+  assert.equal(q.aggregate("goalCount", { groupBy: ["status", "priority"] }).groupBy.length, 2);
+});
+
+test("search rejects duplicate orderBy properties instead of ignoring the later direction", () => {
+  const { q } = setup();
+  throwsCode(() => q.search("Goal", { orderBy: ["status", "-status"] }), "invalid_query");
+  assert.equal(q.search("Goal", { orderBy: ["status", "-priority"] }).items.length > 0, true);
+});
+
+test("traverse and paths reject malformed options and unknown roots", () => {
+  const { q } = setup();
+  const ada = { objectType: "Mind", key: "ada" };
+  const bob = { objectType: "Mind", key: "bob" };
+  throwsCode(() => q.traverse("Mind", "ada", "out"), "invalid_query");
+  throwsCode(() => q.traverse("Mind", "nobody"), "not_found");
+  throwsCode(() => q.traverse("Nope", "ada"), "unknown_type");
+  throwsCode(() => q.traverse("Mind", "ada", { direction: "sideways" }), "invalid_query");
+  throwsCode(() => q.traverse("Mind", "ada", { linkTypes: "pursues" }), "invalid_query");
+  throwsCode(() => q.traverse("Mind", "ada", { linkTypes: ["nope"] }), "unknown_link_type");
+  throwsCode(() => q.traverse("Mind", "ada", { objectTypes: "Task" }), "invalid_query");
+  throwsCode(() => q.traverse("Mind", "ada", { objectTypes: ["Nope"] }), "unknown_type");
+  for (const maxDepth of [0, QUERY_LIMITS.maxDepth + 1, 1.5, "2"]) throwsCode(() => q.traverse("Mind", "ada", { maxDepth }), "invalid_query");
+  for (const limit of [0, QUERY_LIMITS.maxLimit + 1, NaN]) throwsCode(() => q.traverse("Mind", "ada", { limit }), "invalid_query");
+  throwsCode(() => q.paths(ada, "bob"), "invalid_query");
+  throwsCode(() => q.paths(ada, { objectType: "Mind", key: "nobody" }), "not_found");
+  throwsCode(() => q.paths(ada, bob, { maxPaths: QUERY_LIMITS.maxPaths + 1 }), "invalid_query");
+  throwsCode(() => q.paths(ada, bob, { maxDepth: 0 }), "invalid_query");
+  throwsCode(() => q.paths(ada, bob, { direction: "x" }), "invalid_query");
 });

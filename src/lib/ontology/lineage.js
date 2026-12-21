@@ -94,6 +94,9 @@ export class OntologyLineage {
     const r = parseLineageRef(ref);
     const m = { ...(isObj(ref) ? ref : {}), ...meta };
     this.#checkRegistry(r);
+    if (m.tags !== undefined && (!Array.isArray(m.tags) || m.tags.some((t) => typeof t !== "string"))) {
+      throw new OntologyError("invalid_input", "tags must be an array of strings");
+    }
     const at = this.now().toISOString();
     const prev = this.nodes.get(r.id);
     if (prev) {
@@ -101,9 +104,6 @@ export class OntologyLineage {
       if (typeof m.description === "string") prev.description = m.description;
       if (typeof m.owner === "string") prev.owner = m.owner;
       return structuredClone(prev);
-    }
-    if (m.tags !== undefined && (!Array.isArray(m.tags) || m.tags.some((t) => typeof t !== "string"))) {
-      throw new OntologyError("invalid_input", "tags must be an array of strings");
     }
     const node = {
       id: r.id, kind: r.kind, name: r.name, ...(r.field ? { field: r.field } : {}),
@@ -123,13 +123,18 @@ export class OntologyLineage {
     return structuredClone(node);
   }
 
+  // Does a downstream walk from `from` reach `to`, using the same object/field expansion as impact()?
+  // An object node and its field nodes count as the same place, so T -> objectType:A closes a loop
+  // with objectType:A#x -> T even though no plain edge path connects A to A#x.
   #reaches(from, to) {
+    const t = this.nodes.get(to);
+    const tParent = t.field ? `${t.kind}:${t.name}` : null;
     const seen = new Set([from]);
     const stack = [from];
     while (stack.length) {
       const n = stack.pop();
-      if (n === to) return true;
-      for (const m of this.out.get(n) || []) if (!seen.has(m)) seen.add(m), stack.push(m);
+      if (n === to || n === tParent || (!t.field && this.fields.get(to)?.has(n))) return true;
+      for (const h of this.#hops(n, "down")) if (!seen.has(h.id)) seen.add(h.id), stack.push(h.id);
     }
     return false;
   }
@@ -280,10 +285,14 @@ export class OntologyLineage {
       throw new OntologyError("invalid_snapshot", "not a 1mind-ontology-lineage/v1 snapshot");
     }
     const g = new OntologyLineage(registry, opts);
+    const listed = new Set();
     for (const n of json.nodes) {
       if (!isObj(n)) throw new OntologyError("invalid_snapshot", "lineage node is malformed");
+      const id = parseLineageRef(n).id;
+      if (listed.has(id)) throw new OntologyError("invalid_snapshot", `duplicate lineage node ${id}`);
+      listed.add(id);
       g.addNode(n);
-      const s = g.nodes.get(parseLineageRef(n).id);
+      const s = g.nodes.get(id);
       if (typeof n.createdAt === "string") s.createdAt = n.createdAt;
       if (typeof n.lastObservedAt === "string") s.lastObservedAt = n.lastObservedAt;
     }

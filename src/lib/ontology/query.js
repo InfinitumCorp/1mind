@@ -117,7 +117,7 @@ export class OntologyQuery {
   #orderBy(t, orderBy) {
     if (orderBy === undefined) return [];
     const list = Array.isArray(orderBy) ? orderBy : [orderBy];
-    return list.map((o) => {
+    const parsed = list.map((o) => {
       let property, direction = "asc";
       if (typeof o === "string") {
         property = o.startsWith("-") ? o.slice(1) : o;
@@ -126,18 +126,24 @@ export class OntologyQuery {
         property = o.property;
         direction = o.direction ?? "asc";
       }
+      if (typeof property !== "string" || !property) {
+        throw new OntologyError("invalid_query", "orderBy entries must be a property name (\"-name\" for descending) or { property, direction }");
+      }
       const p = t.properties[property];
       if (!p) throw new OntologyError("invalid_query", `orderBy: ${t.apiName} has no property ${JSON.stringify(property)}`);
       if (!ORDERABLE.has(p.type)) throw new OntologyError("invalid_query", `orderBy: ${p.type} property ${property} is not orderable`);
       if (direction !== "asc" && direction !== "desc") throw new OntologyError("invalid_query", "orderBy direction must be asc or desc");
       return { property, direction };
     });
+    const dup = parsed.find((o, i) => parsed.findIndex((x) => x.property === o.property) !== i);
+    if (dup) throw new OntologyError("invalid_query", `orderBy: duplicate property ${JSON.stringify(dup.property)}`);
+    return parsed;
   }
 
   #select(t, select) {
     if (select === undefined) return null;
     if (!Array.isArray(select)) throw new OntologyError("invalid_query", "select must be an array of property names");
-    const bad = select.filter((p) => !t.properties[p]);
+    const bad = select.filter((p) => typeof p !== "string" || !t.properties[p]);
     if (bad.length) throw new OntologyError("invalid_query", `select: ${t.apiName} has no such properties`, bad);
     return [t.primaryKey, ...select.filter((p) => p !== t.primaryKey)];
   }
@@ -280,6 +286,8 @@ export class OntologyQuery {
     const filter = this.registry.normalizeFilter(m.objectType, opts.filter ?? []);
     const limit = intIn("limit", opts.limit, 100, 1, QUERY_LIMITS.maxLimit);
     const groupBy = (opts.groupBy === undefined ? [] : Array.isArray(opts.groupBy) ? opts.groupBy : [opts.groupBy]).map((g) => this.#groupSpec(t, g));
+    const dup = groupBy.find((g, i) => groupBy.findIndex((o) => o.name === g.name) !== i);
+    if (dup) throw new OntologyError("invalid_query", `groupBy: duplicate group ${JSON.stringify(dup.name)}`);
     const rows = this.objects.list(m.objectType, { filter });
     const base = {
       metric: m.apiName, objectType: m.objectType, aggregation: m.aggregation, unit: m.unit,
@@ -322,7 +330,7 @@ export class OntologyQuery {
     if (typeof g === "string") g = { property: g };
     if (!isObj(g)) throw new OntologyError("invalid_query", "groupBy entries must be a property name or an object");
     if (g.property !== undefined) {
-      const p = t.properties[g.property];
+      const p = typeof g.property === "string" ? t.properties[g.property] : undefined;
       if (!p) throw new OntologyError("invalid_query", `groupBy: ${t.apiName} has no property ${JSON.stringify(g.property)}`);
       if (!INDEXABLE.has(p.type)) throw new OntologyError("invalid_query", `groupBy: cannot group by ${p.type} property ${g.property}`);
       if (g.bucket !== undefined) {

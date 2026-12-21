@@ -207,3 +207,16 @@ test("toJSON/fromJSON round-trips versions and history, and refuses tampered sna
   throwsCode(() => OntologyRegistry.fromJSON(bad), "invalid_definition");
   throwsCode(() => OntologyRegistry.fromJSON({ format: "other" }), "invalid_snapshot");
 });
+
+test("inherited Object.prototype names are not properties", async () => {
+  const { OntologyRegistry, OntologyObjects, OntologyQuery, OntologyError } = await import("../src/lib/ontology.js");
+  const r = new OntologyRegistry();
+  const code = (fn) => { try { fn(); } catch (e) { return e instanceof OntologyError ? e.code : "other"; } return "none"; };
+  assert.equal(code(() => r.registerObjectType({ apiName: "Bad", primaryKey: "constructor", properties: { id: "string" } })), "invalid_definition");
+  r.registerObjectType({ apiName: "G", primaryKey: "id", properties: { id: "string" } });
+  assert.throws(() => r.validateObject("G", { id: "a", toString: "x" }), (e) => e.details.includes("unknown property toString"));
+  const q = new OntologyQuery(new OntologyObjects(r));
+  assert.equal(code(() => q.search("G", { select: ["constructor"] })), "invalid_query");
+  assert.equal(code(() => q.search("G", { orderBy: "toString" })), "invalid_query");
+  assert.equal(code(() => q.search("G", { filter: [{ property: "constructor", op: "eq", value: 1 }] })), "invalid_filter");
+});
