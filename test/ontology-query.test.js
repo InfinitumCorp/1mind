@@ -94,6 +94,14 @@ test("search filters, orders, pages and projects; filters are schema-checked", (
   throwsCode(() => q.search("Nope"), "unknown_type");
 });
 
+test("search rejects malformed limit and offset values", () => {
+  const { q } = setup();
+  for (const limit of [0, -1, 1.5, "5", null, NaN]) throwsCode(() => q.search("Goal", { limit }), "invalid_query");
+  for (const offset of [-1, 0.5, "1", null, Infinity]) throwsCode(() => q.search("Goal", { offset }), "invalid_query");
+  assert.equal(q.search("Goal", { limit: QUERY_LIMITS.maxLimit }).limit, QUERY_LIMITS.maxLimit);
+  assert.deepEqual(q.search("Goal", { offset: 1000 }).items, []);
+});
+
 test("equality indexes follow writes, deletes and action rollbacks", () => {
   const { r, s, q } = setup();
   const open = () => q.search("Goal", { filter: [{ property: "status", op: "eq", value: "open" }] }).items.map((g) => g.id);
