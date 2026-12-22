@@ -173,3 +173,10 @@ test("MCP-style tools/call runs an action as an agent, supports dry run and reje
   assert.equal((await post("/api/ontology/tools/call", { name: "ontology.action.nope", arguments: {} })).status, 404);
   assert.equal((await post("/api/ontology/tools/call", { name: "ontology.action.set_goal", arguments: [] })).status, 400);
 });
+
+test("malformed percent-encoding in path params is a 400, not a 500", async () => {
+  assert.equal((await api("/api/ontology/lineage/impact/%E0%A4%A")).status, 400);
+  assert.equal((await api("/api/ontology/lineage/provenance/%ZZ")).status, 400);
+  assert.equal((await api("/api/ontology/objects/Goal/%E0%A4%A")).status, 400);
+  assert.equal((await post("/api/ontology/traverse/Mind/%ZZ", {})).status, 400);
+});
