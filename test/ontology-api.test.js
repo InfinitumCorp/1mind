@@ -180,3 +180,8 @@ test("malformed percent-encoding in path params is a 400, not a 500", async () =
   assert.equal((await api("/api/ontology/objects/Goal/%E0%A4%A")).status, 400);
   assert.equal((await post("/api/ontology/traverse/Mind/%ZZ", {})).status, 400);
 });
+
+test("oversized ?q= query option is a 400", async () => {
+  const big = encodeURIComponent(JSON.stringify({ filter: "x".repeat(9000) }));
+  assert.equal((await api(`/api/ontology/audit?q=${big}`)).status, 400);
+});

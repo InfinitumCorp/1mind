@@ -46,6 +46,7 @@ export function ontologyRoutes(route, { name = "ontology", audit = () => {}, ses
     const u = new URL(req.url, "http://localhost");
     const raw = u.searchParams.get("q");
     if (raw === null) return {};
+    need(raw.length <= 8192, "q is too long (max 8192 characters)");
     let v;
     try { v = JSON.parse(raw); } catch { throw httpError(400, "q must be JSON"); }
     need(isObj(v), "q must be a JSON object");
