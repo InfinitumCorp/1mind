@@ -179,6 +179,11 @@ test("MCP-style tools/call runs an action as an agent, supports dry run and reje
   assert.equal((await post("/api/ontology/tools/call", { name: "set_goal", arguments: args })).status, 400);
   assert.equal((await post("/api/ontology/tools/call", { name: "ontology.action.nope", arguments: {} })).status, 404);
   assert.equal((await post("/api/ontology/tools/call", { name: "ontology.action.set_goal", arguments: [] })).status, 400);
+  // a non-boolean dryRun is rejected instead of silently committing
+  const bad = await post("/api/ontology/tools/call", { name: "ontology.action.set_goal", arguments: { mindId: "mt", goalId: "gt2", title: "x" }, dryRun: "true" });
+  assert.equal(bad.status, 400);
+  assert.equal((await api("/api/ontology/objects/Goal/gt2")).status, 404);
+  assert.equal((await post("/api/ontology/actions/set_goal", { params: { mindId: "mt", goalId: "gt2", title: "x" }, dryRun: 1 })).status, 400);
 });
 
 test("malformed percent-encoding in path params is a 400, not a 500", async () => {

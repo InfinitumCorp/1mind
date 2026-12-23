@@ -20,6 +20,8 @@ export function toHttpError(e) {
 
 const isObj = (v) => v && typeof v === "object" && !Array.isArray(v);
 const need = (cond, msg) => { if (!cond) throw httpError(400, msg); };
+// dryRun must be a real boolean: a string like "true" must never silently turn into a live commit.
+const dryRunOf = (b) => { need(b.dryRun === undefined || typeof b.dryRun === "boolean", "dryRun must be a boolean"); return b.dryRun === true; };
 const decodeRef = (v) => { try { return decodeURIComponent(v); } catch { throw httpError(400, "ref is not valid percent-encoding"); } };
 
 /**
@@ -116,7 +118,7 @@ export function ontologyRoutes(route, { name = "ontology", audit = () => {}, ses
   post("/api/ontology/actions/:action", async ({ action }, b, req) => {
     const actor = actorFor(req, b);
     need(b.params === undefined || isObj(b.params), "params must be an object");
-    const out = state().actions.run(action, b.params ?? {}, actor, { dryRun: b.dryRun === true });
+    const out = state().actions.run(action, b.params ?? {}, actor, { dryRun: dryRunOf(b) });
     if (out.outcome === "committed") persist();
     // Denials and failed checks are reported (and audited) rather than thrown; map to a status.
     return Object.assign(out, { _status: out.ok ? 200 : out.outcome === "denied" ? 403 : 422 });
@@ -125,7 +127,7 @@ export function ontologyRoutes(route, { name = "ontology", audit = () => {}, ses
   post("/api/ontology/tools/call", async (_p, b, req) => {
     need(typeof b.name === "string" && b.name.startsWith("ontology.action."), 'name must be "ontology.action.<action>"');
     need(b.arguments === undefined || isObj(b.arguments), "arguments must be an object");
-    const out = state().actions.run(b.name.slice("ontology.action.".length), b.arguments ?? {}, actorFor(req, { actorKind: "agent" }), { dryRun: b.dryRun === true });
+    const out = state().actions.run(b.name.slice("ontology.action.".length), b.arguments ?? {}, actorFor(req, { actorKind: "agent" }), { dryRun: dryRunOf(b) });
     if (out.outcome === "committed") persist();
     return Object.assign(out, { _status: out.ok ? 200 : out.outcome === "denied" ? 403 : 422 });
   });
