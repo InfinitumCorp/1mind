@@ -49,6 +49,13 @@ test("ontology API needs a signed-in session", async () => {
   assert.equal((await post("/api/ontology/actions/set_goal", {}, { c: "" })).status, 401);
 });
 
+test("every ontology read, query, lineage and tool route rejects a missing session", async () => {
+  const gets = ["/api/ontology/types", "/api/ontology/tools", "/api/ontology/history", "/api/ontology/audit", "/api/ontology/lineage/impact/x", "/api/ontology/lineage/provenance/x", "/api/ontology/objects/Mind/m1"];
+  for (const p of gets) assert.equal((await api(p, { c: "" })).status, 401, p);
+  const posts = ["/api/ontology/search/Mind", "/api/ontology/traverse/Mind/m1", "/api/ontology/paths", "/api/ontology/metrics/goalCompletion", "/api/ontology/tools/call", "/api/ontology/deprecate/objectType/Tool"];
+  for (const p of posts) assert.equal((await post(p, {}, { c: "" })).status, 401, p);
+});
+
 test("toHttpError maps ontology codes to HTTP statuses and leaves other errors alone", () => {
   assert.equal(toHttpError(new OntologyError("not_found", "x")).status, 404);
   assert.equal(toHttpError(new OntologyError("unknown_metric", "x")).status, 404);
