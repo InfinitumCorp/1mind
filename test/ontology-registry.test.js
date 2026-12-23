@@ -236,3 +236,14 @@ test("setDeprecation deprecates and restores with version bumps and history", ()
   assert.throws(() => r.setDeprecation("objectType", "Old", { reason: "x", replacedBy: "Missing" }), { code: "invalid_definition" });
   assert.throws(() => r.setDeprecation("objectType", "Old", { reason: "" }), { code: "invalid_definition" });
 });
+
+test("registerLinkType rejects deprecated endpoints unless allowDeprecated is set", () => {
+  const r = new OntologyRegistry();
+  const t = (n) => ({ apiName: n, primaryKey: "id", properties: { id: { type: "string", required: true } } });
+  r.registerObjectType(t("A"));
+  r.registerObjectType(t("B"));
+  r.setDeprecation("objectType", "B", { reason: "retired" });
+  const link = { apiName: "a_to_b", from: "A", to: "B", cardinality: "one-to-many" };
+  assert.throws(() => r.registerLinkType(link), { code: "invalid_definition" });
+  assert.equal(r.registerLinkType(link, { allowDeprecated: true }).apiName, "a_to_b");
+});
