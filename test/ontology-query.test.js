@@ -278,3 +278,8 @@ test("traverse and paths reject malformed options and unknown roots", () => {
   throwsCode(() => q.paths(ada, bob, { maxDepth: 0 }), "invalid_query");
   throwsCode(() => q.paths(ada, bob, { direction: "x" }), "invalid_query");
 });
+
+test("search rejects a limit above maxLimit", () => {
+  const { q } = setup();
+  throwsCode(() => q.search("Goal", { limit: QUERY_LIMITS.maxLimit + 1 }), "invalid_query");
+});
