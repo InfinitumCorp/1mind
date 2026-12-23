@@ -365,3 +365,25 @@ test("loadOrSeedOneMindOntology seeds once and then reuses the saved ontology", 
   assert.equal(second.query.search("Mind").total, 1);
   assert.equal(second.actions.audit.length, 0);
 });
+
+test("denied or failed seeded actions never change stored objects or links", () => {
+  const env = buildOneMindOntology({ now: clock() });
+  withData(env);
+  const snap = () => JSON.stringify(env.objects.toJSON());
+  const before = snap();
+  const stranger = { id: "x", roles: ["guest"], attributes: { kind: "human" } };
+  const attempts = [
+    ["set_goal", { mindId: "ada", goalId: "g20", title: "x" }, stranger],
+    ["set_goal", { mindId: "bob", goalId: "g20", title: "x" }, OWNER],
+    ["set_goal", { mindId: "ada", goalId: "g20" }, OWNER],
+    ["complete_task", { taskId: "t3" }, stranger],
+    ["consolidate_memory", { memoryId: "m2", summary: "s" }, stranger],
+    ["no_such_action", {}, OWNER],
+  ];
+  for (const [name, params, actor] of attempts) {
+    let r;
+    try { r = env.actions.run(name, params, actor); } catch (e) { r = { outcome: "threw" }; }
+    assert.notEqual(r.outcome, "committed", `${name} must not commit`);
+  }
+  assert.equal(snap(), before);
+});
