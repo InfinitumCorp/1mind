@@ -173,3 +173,42 @@ test("MCP-style tools/call runs an action as an agent, supports dry run and reje
   assert.equal((await post("/api/ontology/tools/call", { name: "ontology.action.nope", arguments: {} })).status, 404);
   assert.equal((await post("/api/ontology/tools/call", { name: "ontology.action.set_goal", arguments: [] })).status, 400);
 });
+
+test("malformed percent-encoding in path params is a 400, not a 500", async () => {
+  assert.equal((await api("/api/ontology/lineage/impact/%E0%A4%A")).status, 400);
+  assert.equal((await api("/api/ontology/lineage/provenance/%ZZ")).status, 400);
+  assert.equal((await api("/api/ontology/objects/Goal/%E0%A4%A")).status, 400);
+  assert.equal((await post("/api/ontology/traverse/Mind/%ZZ", {})).status, 400);
+});
+
+test("oversized ?q= query option is a 400", async () => {
+  const big = encodeURIComponent(JSON.stringify({ filter: "x".repeat(9000) }));
+  assert.equal((await api(`/api/ontology/audit?q=${big}`)).status, 400);
+});
+
+test("audit limit (via ?q=) is clamped: hostile values return 200 with a bounded, verified chain", async () => {
+  const q = (o) => `/api/ontology/audit?q=${encodeURIComponent(JSON.stringify(o))}`;
+  for (const limit of [99999999, -5, "abc", 0, null]) {
+    const r = await api(q({ limit }));
+    assert.equal(r.status, 200, String(limit));
+    assert.ok(r.body.entries.length <= 1000);
+    assert.notEqual(r.body.verify.ok, false);
+  }
+  assert.ok((await api(q({ limit: 1 }))).body.entries.length <= 1);
+});
+
+test("search, aggregate and tools/call reject unknown targets without 5xx", async () => {
+  const s = await post("/api/ontology/search/NoSuchType", {});
+  assert.ok(s.status >= 400 && s.status < 500, `search status ${s.status}`);
+  const m = await post("/api/ontology/metrics/noSuchMetric", {});
+  assert.ok(m.status >= 400 && m.status < 500, `metric status ${m.status}`);
+  const t = await post("/api/ontology/tools/call", { name: "nope", arguments: {} });
+  assert.ok(t.status >= 400 && t.status < 500, `tool status ${t.status}`);
+});
+
+test("deprecate and object reads reject unknown kind/type without 5xx", async () => {
+  const d = await post("/api/ontology/deprecate/bogusKind/Nothing", {});
+  assert.ok(d.status >= 400 && d.status < 500, `deprecate status ${d.status}`);
+  const o = await api("/api/ontology/objects/NoSuchType/abc");
+  assert.ok(o.status >= 400 && o.status < 500, `object status ${o.status}`);
+});

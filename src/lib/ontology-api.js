@@ -20,6 +20,7 @@ export function toHttpError(e) {
 
 const isObj = (v) => v && typeof v === "object" && !Array.isArray(v);
 const need = (cond, msg) => { if (!cond) throw httpError(400, msg); };
+const decodeRef = (v) => { try { return decodeURIComponent(v); } catch { throw httpError(400, "ref is not valid percent-encoding"); } };
 
 /**
  * @param {(method: string, pattern: string, fn: Function) => void} route  the server's router
@@ -45,6 +46,7 @@ export function ontologyRoutes(route, { name = "ontology", audit = () => {}, ses
     const u = new URL(req.url, "http://localhost");
     const raw = u.searchParams.get("q");
     if (raw === null) return {};
+    need(raw.length <= 8192, "q is too long (max 8192 characters)");
     let v;
     try { v = JSON.parse(raw); } catch { throw httpError(400, "q must be JSON"); }
     need(isObj(v), "q must be a JSON object");
@@ -77,7 +79,7 @@ export function ontologyRoutes(route, { name = "ontology", audit = () => {}, ses
   });
   post("/api/ontology/search/:type", async ({ type }, b) => state().query.search(type, b));
   get("/api/ontology/objects/:type/:key", async ({ type, key }) => {
-    const rec = state().objects.get(type, decodeURIComponent(key));
+    const rec = state().objects.get(type, decodeRef(key));
     if (!rec) throw httpError(404, `${type} ${key} does not exist`);
     return rec;
   });
@@ -96,17 +98,19 @@ export function ontologyRoutes(route, { name = "ontology", audit = () => {}, ses
     audit("ontology.link.put", { linkType });
     return link;
   });
-  post("/api/ontology/traverse/:type/:key", async ({ type, key }, b) => state().query.traverse(type, decodeURIComponent(key), b));
+  post("/api/ontology/traverse/:type/:key", async ({ type, key }, b) => state().query.traverse(type, decodeRef(key), b));
   post("/api/ontology/paths", async (_p, b) => state().query.paths(b.from, b.to, b));
   post("/api/ontology/metrics/:metric", async ({ metric }, b) => state().query.aggregate(metric, b));
 
   get("/api/ontology/lineage/impact/:ref", async ({ ref }, _b, req) => {
     const o = qs(req);
-    return { ref: decodeURIComponent(ref), impact: state().lineage.impact(decodeURIComponent(ref), o) };
+    const r = decodeRef(ref);
+    return { ref: r, impact: state().lineage.impact(r, o) };
   });
   get("/api/ontology/lineage/provenance/:ref", async ({ ref }, _b, req) => {
     const o = qs(req);
-    return { ref: decodeURIComponent(ref), provenance: state().lineage.provenance(decodeURIComponent(ref), o) };
+    const r = decodeRef(ref);
+    return { ref: r, provenance: state().lineage.provenance(r, o) };
   });
 
   post("/api/ontology/actions/:action", async ({ action }, b, req) => {
