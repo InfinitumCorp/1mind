@@ -179,6 +179,11 @@ test("MCP-style tools/call runs an action as an agent, supports dry run and reje
   assert.equal((await post("/api/ontology/tools/call", { name: "set_goal", arguments: args })).status, 400);
   assert.equal((await post("/api/ontology/tools/call", { name: "ontology.action.nope", arguments: {} })).status, 404);
   assert.equal((await post("/api/ontology/tools/call", { name: "ontology.action.set_goal", arguments: [] })).status, 400);
+  // a non-boolean dryRun is rejected instead of silently committing
+  const bad = await post("/api/ontology/tools/call", { name: "ontology.action.set_goal", arguments: { mindId: "mt", goalId: "gt2", title: "x" }, dryRun: "true" });
+  assert.equal(bad.status, 400);
+  assert.equal((await api("/api/ontology/objects/Goal/gt2")).status, 404);
+  assert.equal((await post("/api/ontology/actions/set_goal", { params: { mindId: "mt", goalId: "gt2", title: "x" }, dryRun: 1 })).status, 400);
 });
 
 test("malformed percent-encoding in path params is a 400, not a 500", async () => {
@@ -218,4 +223,19 @@ test("deprecate and object reads reject unknown kind/type without 5xx", async ()
   assert.ok(d.status >= 400 && d.status < 500, `deprecate status ${d.status}`);
   const o = await api("/api/ontology/objects/NoSuchType/abc");
   assert.ok(o.status >= 400 && o.status < 500, `object status ${o.status}`);
+});
+
+test("ontology API rejects malformed bodies with 4xx, never 5xx", async () => {
+  for (const [p, body] of [
+    ["/api/ontology/paths", {}],
+    ["/api/ontology/paths", { from: 1, to: [] }],
+    ["/api/ontology/search/Mind", { filter: "x" }],
+    ["/api/ontology/traverse/Mind/nokey", { depth: "deep" }],
+    ["/api/ontology/metrics/goalCompletion", { groupBy: 5 }],
+    ["/api/ontology/links/Mind_has_Memory", {}],
+    ["/api/ontology/objects/Mind", []],
+  ]) {
+    const r = await post(p, body);
+    assert.ok(r.status >= 400 && r.status < 500, `${p} ${JSON.stringify(body)} -> ${r.status}`);
+  }
 });
