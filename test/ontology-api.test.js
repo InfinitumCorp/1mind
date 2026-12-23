@@ -205,3 +205,10 @@ test("search, aggregate and tools/call reject unknown targets without 5xx", asyn
   const t = await post("/api/ontology/tools/call", { name: "nope", arguments: {} });
   assert.ok(t.status >= 400 && t.status < 500, `tool status ${t.status}`);
 });
+
+test("deprecate and object reads reject unknown kind/type without 5xx", async () => {
+  const d = await post("/api/ontology/deprecate/bogusKind/Nothing", {});
+  assert.ok(d.status >= 400 && d.status < 500, `deprecate status ${d.status}`);
+  const o = await api("/api/ontology/objects/NoSuchType/abc");
+  assert.ok(o.status >= 400 && o.status < 500, `object status ${o.status}`);
+});
