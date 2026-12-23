@@ -196,3 +196,12 @@ test("audit limit (via ?q=) is clamped: hostile values return 200 with a bounded
   }
   assert.ok((await api(q({ limit: 1 }))).body.entries.length <= 1);
 });
+
+test("search, aggregate and tools/call reject unknown targets without 5xx", async () => {
+  const s = await post("/api/ontology/search/NoSuchType", {});
+  assert.ok(s.status >= 400 && s.status < 500, `search status ${s.status}`);
+  const m = await post("/api/ontology/metrics/noSuchMetric", {});
+  assert.ok(m.status >= 400 && m.status < 500, `metric status ${m.status}`);
+  const t = await post("/api/ontology/tools/call", { name: "nope", arguments: {} });
+  assert.ok(t.status >= 400 && t.status < 500, `tool status ${t.status}`);
+});
