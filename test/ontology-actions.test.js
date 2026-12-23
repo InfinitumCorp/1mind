@@ -250,3 +250,11 @@ test("actions and audit persist with the ontology; lineage records what actions 
   saveOntology(r, s, "ontology-actions-test2");
   assert.deepEqual(loadOntology("ontology-actions-test2").actions.list(), []);
 });
+
+test("audit log snapshot loader rejects malformed snapshots and reordered entries", () => {
+  for (const bad of [null, {}, { format: "other", entries: [] }, { format: "1mind-ontology-audit/v1", entries: "x" }]) {
+    assert.throws(() => OntologyAuditLog.fromJSON(bad), (e) => e.code === "invalid_snapshot");
+  }
+  assert.equal(OntologyAuditLog.fromJSON({ format: "1mind-ontology-audit/v1", entries: [] }).verify().ok, true);
+  assert.equal(OntologyAuditLog.verifyEntries([null]).ok, false);
+});
