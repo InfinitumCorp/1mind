@@ -185,3 +185,14 @@ test("oversized ?q= query option is a 400", async () => {
   const big = encodeURIComponent(JSON.stringify({ filter: "x".repeat(9000) }));
   assert.equal((await api(`/api/ontology/audit?q=${big}`)).status, 400);
 });
+
+test("audit limit (via ?q=) is clamped: hostile values return 200 with a bounded, verified chain", async () => {
+  const q = (o) => `/api/ontology/audit?q=${encodeURIComponent(JSON.stringify(o))}`;
+  for (const limit of [99999999, -5, "abc", 0, null]) {
+    const r = await api(q({ limit }));
+    assert.equal(r.status, 200, String(limit));
+    assert.ok(r.body.entries.length <= 1000);
+    assert.notEqual(r.body.verify.ok, false);
+  }
+  assert.ok((await api(q({ limit: 1 }))).body.entries.length <= 1);
+});
