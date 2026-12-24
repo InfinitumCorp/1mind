@@ -260,3 +260,12 @@ test("every ontology route rejects unauthenticated requests with 401", async () 
   const r = await fetch(base + "/api/ontology/audit");
   assert.equal(r.status, 401);
 });
+
+test("traverse maxDepth 1 reports only direct neighbours; paths reject an excessive maxDepth", async () => {
+  const tr = await post("/api/ontology/traverse/Mind/m1", { maxDepth: 1 });
+  assert.equal(tr.status, 200);
+  assert.ok(tr.body.nodes.length > 0);
+  assert.ok(tr.body.nodes.every((n) => n.depth === 1));
+  const p = await post("/api/ontology/paths", { from: { objectType: "Mind", key: "m1" }, to: { objectType: "Goal", key: "g1" }, maxDepth: 99 });
+  assert.equal(p.status, 400);
+});
