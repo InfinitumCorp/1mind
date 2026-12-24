@@ -119,6 +119,17 @@ test("audit endpoint honours and clamps the limit query", async () => {
   assert.ok(bad.body.entries.length >= 1);
 });
 
+test("audit endpoint filters by outcome and action and keeps the chain verifiable", async () => {
+  const q = (o) => "/api/ontology/audit?q=" + encodeURIComponent(JSON.stringify(o));
+  const failed = await api(q({ outcome: "failed" }));
+  assert.equal(failed.status, 200);
+  assert.ok(failed.body.entries.length >= 1);
+  assert.ok(failed.body.entries.every((e) => e.outcome === "failed"));
+  const sg = await api(q({ action: "set_goal" }));
+  assert.ok(sg.body.entries.every((e) => e.action === "set_goal"));
+  assert.equal(sg.body.verify.ok, true);
+});
+
 test("search, traverse, paths and governed metric aggregation work over HTTP", async () => {
   const s = await post("/api/ontology/search/Goal", { filter: [{ property: "title", op: "eq", value: "Ship ontology" }] });
   assert.equal(s.status, 200);
