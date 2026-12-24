@@ -269,3 +269,14 @@ test("traverse maxDepth 1 reports only direct neighbours; paths reject an excess
   const p = await post("/api/ontology/paths", { from: { objectType: "Mind", key: "m1" }, to: { objectType: "Goal", key: "g1" }, maxDepth: 99 });
   assert.equal(p.status, 400);
 });
+
+test("metric aggregation groups by a property and rejects duplicate or unknown groupBy over HTTP", async () => {
+  const g = await post("/api/ontology/metrics/goalCompletion", { groupBy: ["status"] });
+  assert.equal(g.status, 200);
+  assert.ok(Array.isArray(g.body.groups));
+  assert.ok(g.body.groups.every((x) => x.key && "status" in x.key));
+  const dup = await post("/api/ontology/metrics/goalCompletion", { groupBy: ["status", "status"] });
+  assert.ok(dup.status >= 400 && dup.status < 500);
+  const bad = await post("/api/ontology/metrics/goalCompletion", { groupBy: ["noSuchProperty"] });
+  assert.ok(bad.status >= 400 && bad.status < 500);
+});
