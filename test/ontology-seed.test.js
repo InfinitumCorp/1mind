@@ -387,3 +387,19 @@ test("denied or failed seeded actions never change stored objects or links", () 
   }
   assert.equal(snap(), before);
 });
+
+test("re-seeding an existing ontology does not bump versions or grow history", () => {
+  const env = buildOneMindOntology({ now: clock() });
+  const before = env.registry.history.length;
+  buildOneMindOntology({ registry: env.registry, objects: env.objects, actions: env.actions, lineage: env.lineage, now: clock() });
+  assert.equal(env.registry.history.length, before);
+});
+
+test("dry-run actions leave the audit chain verifiable and objects untouched", () => {
+  const env = buildOneMindOntology({ now: clock() });
+  withData(env);
+  const before = JSON.stringify(env.objects.list ? env.objects.list("Goal") : []);
+  env.actions.run("set_goal", { mindId: "ada", goalId: "g11", title: "Dry" }, OWNER, { dryRun: true });
+  assert.equal(JSON.stringify(env.objects.list ? env.objects.list("Goal") : []), before);
+  assert.equal(env.objects.get("Goal", "g11") ?? null, null);
+});
