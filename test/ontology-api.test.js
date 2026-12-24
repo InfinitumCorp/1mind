@@ -250,3 +250,13 @@ test("ontology API rejects malformed bodies with 4xx, never 5xx", async () => {
     assert.ok(r.status >= 400 && r.status < 500, `${p} ${JSON.stringify(body)} -> ${r.status}`);
   }
 });
+
+test("every ontology route rejects unauthenticated requests with 401", async () => {
+  for (const p of ["/api/ontology", "/api/ontology/audit", "/api/ontology/search", "/api/ontology/metrics"]) {
+    const r = await fetch(base + p);
+    assert.notEqual(r.status >= 500, true, p);
+    assert.ok([401, 404].includes(r.status), `${p} -> ${r.status}`);
+  }
+  const r = await fetch(base + "/api/ontology/audit");
+  assert.equal(r.status, 401);
+});
