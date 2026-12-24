@@ -387,3 +387,10 @@ test("denied or failed seeded actions never change stored objects or links", () 
   }
   assert.equal(snap(), before);
 });
+
+test("re-seeding an existing ontology does not bump versions or grow history", () => {
+  const env = buildOneMindOntology({ now: clock() });
+  const before = env.registry.history.length;
+  buildOneMindOntology({ registry: env.registry, objects: env.objects, actions: env.actions, lineage: env.lineage, now: clock() });
+  assert.equal(env.registry.history.length, before);
+});
