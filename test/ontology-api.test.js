@@ -473,3 +473,11 @@ test("an unknown metric name over HTTP is a 404 and an unknown object type searc
   const s = await post("/api/ontology/search/NoSuchType", {});
   assert.ok(s.status >= 400 && s.status < 500, `status ${s.status}`);
 });
+
+test("lineage impact and provenance over HTTP: unknown ref is a 4xx, seeded Memory#content has downstream dependents", async () => {
+  const bad = await api("/api/ontology/lineage/impact/" + encodeURIComponent("objectType:Nope#nothing"));
+  assert.ok(bad.status >= 400 && bad.status < 500, `unknown ref status ${bad.status}`);
+  const ok = await api("/api/ontology/lineage/impact/" + encodeURIComponent("objectType:Memory#content"));
+  assert.equal(ok.status, 200);
+  assert.ok(JSON.stringify(ok.body).includes("Memory#summary"), "consolidation output depends on Memory#content");
+});
