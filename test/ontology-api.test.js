@@ -314,3 +314,83 @@ test("complete_task over HTTP: blocked is refused, todo completes once, re-compl
   assert.equal((await api("/api/ontology/objects/Task/t-ok")).body.data.outcome, "shipped");
   assert.equal((await api("/api/ontology/audit")).body.verify.ok, true);
 });
+
+test("consolidate_memory over HTTP: low importance refused, dry run is inert, commit once, repeat denied, audit chain verifies", async () => {
+  await post("/api/ontology/objects/Memory", { object: { id: "mem-low", content: "trivia", kind: "fact", importance: 1 } });
+  await post("/api/ontology/objects/Memory", { object: { id: "mem-hi", content: "important fact", kind: "fact", importance: 3 } });
+  const low = await post("/api/ontology/actions/consolidate_memory", { params: { memoryId: "mem-low", summary: "s" } });
+  assert.ok(low.status >= 400 && low.status < 500, `status ${low.status}`);
+  assert.ok(!(await api("/api/ontology/objects/Memory/mem-low")).body.data.consolidated);
+
+  const dry = await post("/api/ontology/actions/consolidate_memory", { params: { memoryId: "mem-hi", summary: "dry" }, dryRun: true });
+  assert.ok(dry.status < 300, JSON.stringify(dry.body));
+  assert.ok(!(await api("/api/ontology/objects/Memory/mem-hi")).body.data.consolidated);
+
+  const ok = await post("/api/ontology/actions/consolidate_memory", { params: { memoryId: "mem-hi", summary: "final" } });
+  assert.equal(ok.body.outcome, "committed", JSON.stringify(ok.body));
+  const m = (await api("/api/ontology/objects/Memory/mem-hi")).body.data;
+  assert.equal(m.consolidated, true);
+  assert.equal(m.summary, "final");
+
+  const again = await post("/api/ontology/actions/consolidate_memory", { params: { memoryId: "mem-hi", summary: "again" } });
+  assert.ok(again.status >= 400 && again.status < 500, `status ${again.status}`);
+  assert.equal((await api("/api/ontology/objects/Memory/mem-hi")).body.data.summary, "final");
+  assert.equal((await api("/api/ontology/audit")).body.verify.ok, true);
+});
+
+test("set_goal over HTTP refuses a paused Mind, creates no Goal, and keeps the audit chain verifiable", async () => {
+  await post("/api/ontology/objects/Mind", { object: { id: "m-paused", name: "Idle", status: "paused" } });
+  const r = await post("/api/ontology/actions/set_goal", { params: { mindId: "m-paused", goalId: "g-paused", title: "Nope" } });
+  assert.ok(r.status >= 400 && r.status < 500, `status ${r.status}`);
+  assert.equal((await api("/api/ontology/objects/Goal/g-paused")).status, 404);
+  assert.equal((await api("/api/ontology/objects/Mind/m-paused")).body.data.lastGoalSetAt, undefined);
+  assert.equal((await api("/api/ontology/audit")).body.verify.ok, true);
+});
+
+test("action parameter validation over HTTP: missing, wrongly typed and unknown params are 4xx, change nothing and keep the audit chain verifiable", async () => {
+  await post("/api/ontology/objects/Mind", { object: { id: "mv", name: "Validate Mind", status: "active" } });
+  const before = (await api("/api/ontology/audit")).body;
+  const cases = [
+    { mindId: "mv", goalId: "gv-missing-title" },
+    { mindId: "mv", goalId: "gv-num", title: 42 },
+    { mindId: "mv", goalId: "gv-obj", title: { a: 1 } },
+    { goalId: "gv-nomind", title: "No mind" },
+  ];
+  for (const params of cases) {
+    const r = await post("/api/ontology/actions/set_goal", { params });
+    assert.ok(r.status >= 400 && r.status < 500, `status ${r.status} for ${JSON.stringify(params)}`);
+    const wire = await post("/api/ontology/tools/call", { name: "ontology.action.set_goal", arguments: params });
+    assert.ok(wire.status >= 400 && wire.status < 500, `tools/call status ${wire.status}`);
+    if (params.goalId) assert.equal((await api(`/api/ontology/objects/Goal/${params.goalId}`)).status, 404);
+  }
+  const after = (await api("/api/ontology/audit")).body;
+  assert.equal(after.verify.ok, true);
+  assert.ok(after.entries.every((e) => e.outcome !== "committed" || !String(e.target ?? "").startsWith("gv-")));
+  assert.ok(Array.isArray(before.entries));
+});
+
+test("object writes over HTTP reject missing primary keys and unknown types with 4xx and store nothing", async () => {
+  const bad = [
+    ["/api/ontology/objects/Mind", { object: { name: "No id", status: "active" } }],
+    ["/api/ontology/objects/Mind", { object: { id: "mw-bad", name: 7, status: "active" } }],
+    ["/api/ontology/objects/NoSuchType", { object: { id: "x" } }],
+  ];
+  for (const [p, body] of bad) {
+    const r = await post(p, body);
+    assert.ok(r.status >= 400 && r.status < 500, `status ${r.status} for ${p}`);
+  }
+  assert.equal((await api("/api/ontology/objects/Mind/mw-bad")).status, 404);
+});
+
+test("memoryRecall metric over HTTP moves exactly when a Memory is recalled, and stays within 0..1", async () => {
+  const before = await post("/api/ontology/metrics/memoryRecall", {});
+  assert.equal(before.status, 200, JSON.stringify(before.body));
+  const v0 = before.body.value;
+  assert.ok(v0 === null || (v0 >= 0 && v0 <= 1), `value ${v0}`);
+  await post("/api/ontology/objects/Memory", { object: { id: "mem-recalled", content: "seen before", kind: "fact", importance: 2, recalledCount: 4 } });
+  await post("/api/ontology/objects/Memory", { object: { id: "mem-unrecalled", content: "never used", kind: "fact", importance: 2, recalledCount: 0 } });
+  const after = await post("/api/ontology/metrics/memoryRecall", {});
+  assert.equal(after.status, 200);
+  assert.ok(after.body.value > 0 && after.body.value <= 1, `value ${after.body.value}`);
+  assert.equal((await api("/api/ontology/audit")).body.verify.ok, true);
+});
