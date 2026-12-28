@@ -429,3 +429,18 @@ test("goalCompletion metric over HTTP counts completed goals and leaves abandone
   assert.equal((await get()).value, v1);
   assert.equal((await api("/api/ontology/audit")).body.verify.ok, true);
 });
+
+test("one-to-many cardinality over HTTP: a second Mind cannot claim an already-owned Memory, and the first link survives", async () => {
+  await post("/api/ontology/objects/Mind", { object: { id: "card-m1", name: "Owner", status: "active" } });
+  await post("/api/ontology/objects/Mind", { object: { id: "card-m2", name: "Rival", status: "active" } });
+  await post("/api/ontology/objects/Memory", { object: { id: "card-mem", content: "c", kind: "fact", importance: 1, recalledCount: 0 } });
+  const first = await post("/api/ontology/links/Mind_has_Memory", { from: "card-m1", to: "card-mem" });
+  assert.equal(first.status, 200, JSON.stringify(first.body));
+  const second = await post("/api/ontology/links/Mind_has_Memory", { from: "card-m2", to: "card-mem" });
+  assert.ok(second.status >= 400 && second.status < 500, `status ${second.status}`);
+  const n1 = await post("/api/ontology/traverse/Mind/card-m1", { linkType: "Mind_has_Memory" });
+  assert.ok(JSON.stringify(n1.body).includes("card-mem"));
+  const n2 = await post("/api/ontology/traverse/Mind/card-m2", { linkType: "Mind_has_Memory" });
+  assert.ok(!JSON.stringify(n2.body).includes("card-mem"));
+  assert.equal((await api("/api/ontology/audit")).body.verify.ok, true);
+});
