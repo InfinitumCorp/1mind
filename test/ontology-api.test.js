@@ -497,3 +497,12 @@ test("unknown ontology sub-paths and wrong methods are 4xx, never 5xx", async ()
   const d = await api("/api/ontology", { method: "DELETE" });
   assert.ok(d.status >= 400 && d.status < 500, `DELETE -> ${d.status}`);
 });
+
+test("malformed JSON bodies and an unknown tool call on ontology POST routes are 4xx, never 5xx", async () => {
+  for (const p of ["/api/ontology/search/Mind", "/api/ontology/actions/set_goal", "/api/ontology/tools/call"]) {
+    const r = await fetch(base + p, { method: "POST", redirect: "manual", headers: { cookie: cookie(), "x-1mind": "1" }, body: "{not json" });
+    assert.ok(r.status >= 400 && r.status < 500, `POST ${p} malformed -> ${r.status}`);
+  }
+  const t = await post("/api/ontology/tools/call", { name: "no_such_tool", arguments: {} });
+  assert.ok(t.status >= 400 && t.status < 500, `unknown tool -> ${t.status}`);
+});
