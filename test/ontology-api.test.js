@@ -531,3 +531,14 @@ test("deprecate with a malformed body (string, missing field) is 4xx and records
   }
   assert.equal(await hist(), before);
 });
+
+test("lineage routes reject malformed, non-object and oversized ?q= options with 400", async () => {
+  const ref = encodeURIComponent("objectType:Goal");
+  for (const q of ["not-json", "[1,2]", "42", "null", "x".repeat(8193)]) {
+    for (const kind of ["impact", "provenance"]) {
+      const r = await api(`/api/ontology/lineage/${kind}/${ref}?q=${encodeURIComponent(q)}`);
+      assert.equal(r.status, 400, `${kind} q=${q.slice(0, 12)} -> ${r.status}`);
+    }
+  }
+  assert.equal((await api(`/api/ontology/lineage/impact/${ref}?q=${encodeURIComponent("{}")}`)).status, 200);
+});
