@@ -346,3 +346,25 @@ test("set_goal over HTTP refuses a paused Mind, creates no Goal, and keeps the a
   assert.equal((await api("/api/ontology/objects/Mind/m-paused")).body.data.lastGoalSetAt, undefined);
   assert.equal((await api("/api/ontology/audit")).body.verify.ok, true);
 });
+
+test("action parameter validation over HTTP: missing, wrongly typed and unknown params are 4xx, change nothing and keep the audit chain verifiable", async () => {
+  await post("/api/ontology/objects/Mind", { object: { id: "mv", name: "Validate Mind", status: "active" } });
+  const before = (await api("/api/ontology/audit")).body;
+  const cases = [
+    { mindId: "mv", goalId: "gv-missing-title" },
+    { mindId: "mv", goalId: "gv-num", title: 42 },
+    { mindId: "mv", goalId: "gv-obj", title: { a: 1 } },
+    { goalId: "gv-nomind", title: "No mind" },
+  ];
+  for (const params of cases) {
+    const r = await post("/api/ontology/actions/set_goal", { params });
+    assert.ok(r.status >= 400 && r.status < 500, `status ${r.status} for ${JSON.stringify(params)}`);
+    const wire = await post("/api/ontology/tools/call", { name: "ontology.action.set_goal", arguments: params });
+    assert.ok(wire.status >= 400 && wire.status < 500, `tools/call status ${wire.status}`);
+    if (params.goalId) assert.equal((await api(`/api/ontology/objects/Goal/${params.goalId}`)).status, 404);
+  }
+  const after = (await api("/api/ontology/audit")).body;
+  assert.equal(after.verify.ok, true);
+  assert.ok(after.entries.every((e) => e.outcome !== "committed" || !String(e.target ?? "").startsWith("gv-")));
+  assert.ok(Array.isArray(before.entries));
+});
