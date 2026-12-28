@@ -368,3 +368,16 @@ test("action parameter validation over HTTP: missing, wrongly typed and unknown 
   assert.ok(after.entries.every((e) => e.outcome !== "committed" || !String(e.target ?? "").startsWith("gv-")));
   assert.ok(Array.isArray(before.entries));
 });
+
+test("object writes over HTTP reject missing primary keys and unknown types with 4xx and store nothing", async () => {
+  const bad = [
+    ["/api/ontology/objects/Mind", { object: { name: "No id", status: "active" } }],
+    ["/api/ontology/objects/Mind", { object: { id: "mw-bad", name: 7, status: "active" } }],
+    ["/api/ontology/objects/NoSuchType", { object: { id: "x" } }],
+  ];
+  for (const [p, body] of bad) {
+    const r = await post(p, body);
+    assert.ok(r.status >= 400 && r.status < 500, `status ${r.status} for ${p}`);
+  }
+  assert.equal((await api("/api/ontology/objects/Mind/mw-bad")).status, 404);
+});
