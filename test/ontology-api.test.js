@@ -481,3 +481,10 @@ test("lineage impact and provenance over HTTP: unknown ref is a 4xx, seeded Memo
   assert.equal(ok.status, 200);
   assert.ok(JSON.stringify(ok.body).includes("Memory#summary"), "consolidation output depends on Memory#content");
 });
+
+test("reading a Mind that was never written is a 404 and a traverse from it is 4xx, never 5xx", async () => {
+  const r = await api("/api/ontology/objects/Mind/ghost-mind");
+  assert.equal(r.status, 404);
+  const t = await post("/api/ontology/traverse/Mind/ghost-mind", {});
+  assert.ok(t.status >= 400 && t.status < 500, `traverse status ${t.status}`);
+});
