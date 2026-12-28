@@ -450,3 +450,11 @@ test("expired session cookies are rejected by ontology read and action routes", 
   assert.equal((await api("/api/ontology", { c: expired })).status, 401);
   assert.equal((await post("/api/ontology/actions/set_goal", {}, { c: expired })).status, 401);
 });
+
+test("object write with an out-of-enum status or an unknown property is 4xx and stores nothing", async () => {
+  for (const object of [{ id: "mw-enum", name: "E", status: "no-such-status" }, { id: "mw-enum", name: "E", status: "active", bogusProp: 1 }]) {
+    const r = await post("/api/ontology/objects/Mind", { object });
+    assert.ok(r.status >= 400 && r.status < 500, `status ${r.status}`);
+  }
+  assert.equal((await api("/api/ontology/objects/Mind/mw-enum")).status, 404);
+});
