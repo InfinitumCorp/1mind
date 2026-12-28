@@ -294,3 +294,23 @@ test("repeating set_goal with an existing goal id never 5xx and leaves the goal 
   const a = await api("/api/ontology/audit");
   assert.equal(a.body.verify.ok, true);
 });
+
+test("complete_task over HTTP: blocked is refused, todo completes once, re-completion is denied, audit chain verifies", async () => {
+  await post("/api/ontology/objects/Task", { object: { id: "t-blocked", title: "Blocked", status: "blocked" } });
+  await post("/api/ontology/objects/Task", { object: { id: "t-ok", title: "Do it", status: "todo" } });
+  const blocked = await post("/api/ontology/actions/complete_task", { params: { taskId: "t-blocked" } });
+  assert.ok(blocked.status >= 400 && blocked.status < 500, `status ${blocked.status}`);
+  assert.equal((await api("/api/ontology/objects/Task/t-blocked")).body.data.status, "blocked");
+
+  const done = await post("/api/ontology/actions/complete_task", { params: { taskId: "t-ok", outcome: "shipped" }, actorKind: "agent" });
+  assert.equal(done.body.outcome, "committed", JSON.stringify(done.body));
+  const t = (await api("/api/ontology/objects/Task/t-ok")).body.data;
+  assert.equal(t.status, "done");
+  assert.equal(t.outcome, "shipped");
+  assert.ok(t.completedAt);
+
+  const again = await post("/api/ontology/actions/complete_task", { params: { taskId: "t-ok", outcome: "twice" } });
+  assert.ok(again.status >= 400 && again.status < 500, `status ${again.status}`);
+  assert.equal((await api("/api/ontology/objects/Task/t-ok")).body.data.outcome, "shipped");
+  assert.equal((await api("/api/ontology/audit")).body.verify.ok, true);
+});
