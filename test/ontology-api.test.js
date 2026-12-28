@@ -458,3 +458,11 @@ test("object write with an out-of-enum status or an unknown property is 4xx and 
   }
   assert.equal((await api("/api/ontology/objects/Mind/mw-enum")).status, 404);
 });
+
+test("a tampered session cookie (payload edited, signature kept) is rejected on ontology action and read routes", async () => {
+  const good = cookie();
+  const forged = good.replace(/^onemind=[^.]+\./, `onemind=${b64("cid-evil")}.`);
+  assert.notEqual(forged, good);
+  assert.equal((await api("/api/ontology", { c: forged })).status, 401);
+  assert.equal((await post("/api/ontology/actions/set_goal", { dryRun: true }, { c: forged })).status, 401);
+});
