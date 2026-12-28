@@ -466,3 +466,10 @@ test("a tampered session cookie (payload edited, signature kept) is rejected on 
   assert.equal((await api("/api/ontology", { c: forged })).status, 401);
   assert.equal((await post("/api/ontology/actions/set_goal", { dryRun: true }, { c: forged })).status, 401);
 });
+
+test("an unknown metric name over HTTP is a 404 and an unknown object type search is 4xx", async () => {
+  const m = await post("/api/ontology/metrics/noSuchMetric", {});
+  assert.equal(m.status, 404);
+  const s = await post("/api/ontology/search/NoSuchType", {});
+  assert.ok(s.status >= 400 && s.status < 500, `status ${s.status}`);
+});
