@@ -394,3 +394,130 @@ test("memoryRecall metric over HTTP moves exactly when a Memory is recalled, and
   assert.ok(after.body.value > 0 && after.body.value <= 1, `value ${after.body.value}`);
   assert.equal((await api("/api/ontology/audit")).body.verify.ok, true);
 });
+
+test("link writes over HTTP reject unknown link types, missing endpoints and dangling keys with 4xx and create no link", async () => {
+  await post("/api/ontology/objects/Mind", { object: { id: "ml-mind", name: "Link mind", status: "active" } });
+  await post("/api/ontology/objects/Memory", { object: { id: "ml-mem", content: "c", kind: "fact", importance: 1, recalledCount: 0 } });
+  const bad = [
+    ["/api/ontology/links/NoSuchLink", { from: "ml-mind", to: "ml-mem" }],
+    ["/api/ontology/links/Mind_has_Memory", { from: "ml-mind" }],
+    ["/api/ontology/links/Mind_has_Memory", { from: "ml-mind", to: "does-not-exist" }],
+    ["/api/ontology/links/Mind_has_Memory", { from: "does-not-exist", to: "ml-mem" }],
+  ];
+  for (const [p, body] of bad) {
+    const r = await post(p, body);
+    assert.ok(r.status >= 400 && r.status < 500, `status ${r.status} for ${JSON.stringify(body)}`);
+  }
+  const n = await post("/api/ontology/traverse/Mind/ml-mind", { linkType: "Mind_has_Memory" });
+  assert.equal(n.status, 200, JSON.stringify(n.body));
+  assert.ok(!JSON.stringify(n.body).includes("ml-mem"), "no link must exist after rejected writes");
+  assert.equal((await api("/api/ontology/audit")).body.verify.ok, true);
+});
+
+test("goalCompletion metric over HTTP counts completed goals and leaves abandoned ones out of the denominator", async () => {
+  const get = async () => (await post("/api/ontology/metrics/goalCompletion", {})).body;
+  const v0 = (await get()).value;
+  assert.ok(v0 === null || (v0 >= 0 && v0 <= 1), `value ${v0}`);
+  for (const [id, status] of [["gc-done", "completed"], ["gc-open", "open"], ["gc-gone", "abandoned"]]) {
+    const r = await post("/api/ontology/objects/Goal", { object: { id, title: id, status } });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+  }
+  const v1 = (await get()).value;
+  assert.ok(v1 > 0 && v1 <= 1, `value ${v1}`);
+  // Abandoning more goals must not move the ratio.
+  await post("/api/ontology/objects/Goal", { object: { id: "gc-gone2", title: "gone2", status: "abandoned" } });
+  assert.equal((await get()).value, v1);
+  assert.equal((await api("/api/ontology/audit")).body.verify.ok, true);
+});
+
+test("one-to-many cardinality over HTTP: a second Mind cannot claim an already-owned Memory, and the first link survives", async () => {
+  await post("/api/ontology/objects/Mind", { object: { id: "card-m1", name: "Owner", status: "active" } });
+  await post("/api/ontology/objects/Mind", { object: { id: "card-m2", name: "Rival", status: "active" } });
+  await post("/api/ontology/objects/Memory", { object: { id: "card-mem", content: "c", kind: "fact", importance: 1, recalledCount: 0 } });
+  const first = await post("/api/ontology/links/Mind_has_Memory", { from: "card-m1", to: "card-mem" });
+  assert.equal(first.status, 200, JSON.stringify(first.body));
+  const second = await post("/api/ontology/links/Mind_has_Memory", { from: "card-m2", to: "card-mem" });
+  assert.ok(second.status >= 400 && second.status < 500, `status ${second.status}`);
+  const n1 = await post("/api/ontology/traverse/Mind/card-m1", { linkType: "Mind_has_Memory" });
+  assert.ok(JSON.stringify(n1.body).includes("card-mem"));
+  const n2 = await post("/api/ontology/traverse/Mind/card-m2", { linkType: "Mind_has_Memory" });
+  assert.ok(!JSON.stringify(n2.body).includes("card-mem"));
+  assert.equal((await api("/api/ontology/audit")).body.verify.ok, true);
+});
+
+test("expired session cookies are rejected by ontology read and action routes", async () => {
+  const expired = cookie({ exp: Math.floor(Date.now() / 1000) - 60 });
+  assert.equal((await api("/api/ontology", { c: expired })).status, 401);
+  assert.equal((await post("/api/ontology/actions/set_goal", {}, { c: expired })).status, 401);
+});
+
+test("object write with an out-of-enum status or an unknown property is 4xx and stores nothing", async () => {
+  for (const object of [{ id: "mw-enum", name: "E", status: "no-such-status" }, { id: "mw-enum", name: "E", status: "active", bogusProp: 1 }]) {
+    const r = await post("/api/ontology/objects/Mind", { object });
+    assert.ok(r.status >= 400 && r.status < 500, `status ${r.status}`);
+  }
+  assert.equal((await api("/api/ontology/objects/Mind/mw-enum")).status, 404);
+});
+
+test("a tampered session cookie (payload edited, signature kept) is rejected on ontology action and read routes", async () => {
+  const good = cookie();
+  const forged = good.replace(/^onemind=[^.]+\./, `onemind=${b64("cid-evil")}.`);
+  assert.notEqual(forged, good);
+  assert.equal((await api("/api/ontology", { c: forged })).status, 401);
+  assert.equal((await post("/api/ontology/actions/set_goal", { dryRun: true }, { c: forged })).status, 401);
+});
+
+test("an unknown metric name over HTTP is a 404 and an unknown object type search is 4xx", async () => {
+  const m = await post("/api/ontology/metrics/noSuchMetric", {});
+  assert.equal(m.status, 404);
+  const s = await post("/api/ontology/search/NoSuchType", {});
+  assert.ok(s.status >= 400 && s.status < 500, `status ${s.status}`);
+});
+
+test("lineage impact and provenance over HTTP: unknown ref is a 4xx, seeded Memory#content has downstream dependents", async () => {
+  const bad = await api("/api/ontology/lineage/impact/" + encodeURIComponent("objectType:Nope#nothing"));
+  assert.ok(bad.status >= 400 && bad.status < 500, `unknown ref status ${bad.status}`);
+  const ok = await api("/api/ontology/lineage/impact/" + encodeURIComponent("objectType:Memory#content"));
+  assert.equal(ok.status, 200);
+  assert.ok(JSON.stringify(ok.body).includes("Memory#summary"), "consolidation output depends on Memory#content");
+});
+
+test("reading a Mind that was never written is a 404 and a traverse from it is 4xx, never 5xx", async () => {
+  const r = await api("/api/ontology/objects/Mind/ghost-mind");
+  assert.equal(r.status, 404);
+  const t = await post("/api/ontology/traverse/Mind/ghost-mind", {});
+  assert.ok(t.status >= 400 && t.status < 500, `traverse status ${t.status}`);
+});
+
+test("unknown ontology sub-paths and wrong methods are 4xx, never 5xx", async () => {
+  for (const p of ["/api/ontology/nope", "/api/ontology/actions", "/api/ontology/types/Mind/extra/deep"]) {
+    const g = await api(p);
+    assert.ok(g.status >= 400 && g.status < 500, `GET ${p} -> ${g.status}`);
+  }
+  const d = await api("/api/ontology", { method: "DELETE" });
+  assert.ok(d.status >= 400 && d.status < 500, `DELETE -> ${d.status}`);
+});
+
+test("malformed JSON bodies and an unknown tool call on ontology POST routes are 4xx, never 5xx", async () => {
+  for (const p of ["/api/ontology/search/Mind", "/api/ontology/actions/set_goal", "/api/ontology/tools/call"]) {
+    const r = await fetch(base + p, { method: "POST", redirect: "manual", headers: { cookie: cookie(), "x-1mind": "1" }, body: "{not json" });
+    assert.ok(r.status >= 400 && r.status < 500, `POST ${p} malformed -> ${r.status}`);
+  }
+  const t = await post("/api/ontology/tools/call", { name: "no_such_tool", arguments: {} });
+  assert.ok(t.status >= 400 && t.status < 500, `unknown tool -> ${t.status}`);
+});
+
+test("a dry run over HTTP is itself audited (one entry, flagged dryRun) yet stores nothing, and a commit appends another", async () => {
+  const count = async () => (await api(`/api/ontology/audit?q=${encodeURIComponent(JSON.stringify({ limit: 1000 }))}`)).body.entries.length;
+  await post("/api/ontology/objects/Mind", { object: { id: "mdry", name: "Dry Mind", status: "active" } });
+  const args = { mindId: "mdry", goalId: "gdry1", title: "Dry run goal" };
+  const before = await count();
+  const dry = await post("/api/ontology/tools/call", { name: "ontology.action.set_goal", arguments: args, dryRun: true });
+  assert.equal(dry.body.outcome, "dry_run");
+  assert.equal(await count(), before + 1);
+  assert.equal((await api("/api/ontology/objects/Goal/gdry1")).status, 404);
+  const real = await post("/api/ontology/tools/call", { name: "ontology.action.set_goal", arguments: args });
+  assert.equal(real.body.outcome, "committed");
+  assert.equal(await count(), before + 2);
+  assert.notEqual((await api("/api/ontology/audit")).body.verify.ok, false);
+});
