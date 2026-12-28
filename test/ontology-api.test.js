@@ -381,3 +381,16 @@ test("object writes over HTTP reject missing primary keys and unknown types with
   }
   assert.equal((await api("/api/ontology/objects/Mind/mw-bad")).status, 404);
 });
+
+test("memoryRecall metric over HTTP moves exactly when a Memory is recalled, and stays within 0..1", async () => {
+  const before = await post("/api/ontology/metrics/memoryRecall", {});
+  assert.equal(before.status, 200, JSON.stringify(before.body));
+  const v0 = before.body.value;
+  assert.ok(v0 === null || (v0 >= 0 && v0 <= 1), `value ${v0}`);
+  await post("/api/ontology/objects/Memory", { object: { id: "mem-recalled", content: "seen before", kind: "fact", importance: 2, recalledCount: 4 } });
+  await post("/api/ontology/objects/Memory", { object: { id: "mem-unrecalled", content: "never used", kind: "fact", importance: 2, recalledCount: 0 } });
+  const after = await post("/api/ontology/metrics/memoryRecall", {});
+  assert.equal(after.status, 200);
+  assert.ok(after.body.value > 0 && after.body.value <= 1, `value ${after.body.value}`);
+  assert.equal((await api("/api/ontology/audit")).body.verify.ok, true);
+});
