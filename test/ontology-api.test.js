@@ -413,3 +413,19 @@ test("link writes over HTTP reject unknown link types, missing endpoints and dan
   assert.ok(!JSON.stringify(n.body).includes("ml-mem"), "no link must exist after rejected writes");
   assert.equal((await api("/api/ontology/audit")).body.verify.ok, true);
 });
+
+test("goalCompletion metric over HTTP counts completed goals and leaves abandoned ones out of the denominator", async () => {
+  const get = async () => (await post("/api/ontology/metrics/goalCompletion", {})).body;
+  const v0 = (await get()).value;
+  assert.ok(v0 === null || (v0 >= 0 && v0 <= 1), `value ${v0}`);
+  for (const [id, status] of [["gc-done", "completed"], ["gc-open", "open"], ["gc-gone", "abandoned"]]) {
+    const r = await post("/api/ontology/objects/Goal", { object: { id, title: id, status } });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+  }
+  const v1 = (await get()).value;
+  assert.ok(v1 > 0 && v1 <= 1, `value ${v1}`);
+  // Abandoning more goals must not move the ratio.
+  await post("/api/ontology/objects/Goal", { object: { id: "gc-gone2", title: "gone2", status: "abandoned" } });
+  assert.equal((await get()).value, v1);
+  assert.equal((await api("/api/ontology/audit")).body.verify.ok, true);
+});
