@@ -488,3 +488,12 @@ test("reading a Mind that was never written is a 404 and a traverse from it is 4
   const t = await post("/api/ontology/traverse/Mind/ghost-mind", {});
   assert.ok(t.status >= 400 && t.status < 500, `traverse status ${t.status}`);
 });
+
+test("unknown ontology sub-paths and wrong methods are 4xx, never 5xx", async () => {
+  for (const p of ["/api/ontology/nope", "/api/ontology/actions", "/api/ontology/types/Mind/extra/deep"]) {
+    const g = await api(p);
+    assert.ok(g.status >= 400 && g.status < 500, `GET ${p} -> ${g.status}`);
+  }
+  const d = await api("/api/ontology", { method: "DELETE" });
+  assert.ok(d.status >= 400 && d.status < 500, `DELETE -> ${d.status}`);
+});
