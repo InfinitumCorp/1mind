@@ -444,3 +444,9 @@ test("one-to-many cardinality over HTTP: a second Mind cannot claim an already-o
   assert.ok(!JSON.stringify(n2.body).includes("card-mem"));
   assert.equal((await api("/api/ontology/audit")).body.verify.ok, true);
 });
+
+test("expired session cookies are rejected by ontology read and action routes", async () => {
+  const expired = cookie({ exp: Math.floor(Date.now() / 1000) - 60 });
+  assert.equal((await api("/api/ontology", { c: expired })).status, 401);
+  assert.equal((await post("/api/ontology/actions/set_goal", {}, { c: expired })).status, 401);
+});
