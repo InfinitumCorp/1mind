@@ -506,3 +506,18 @@ test("malformed JSON bodies and an unknown tool call on ontology POST routes are
   const t = await post("/api/ontology/tools/call", { name: "no_such_tool", arguments: {} });
   assert.ok(t.status >= 400 && t.status < 500, `unknown tool -> ${t.status}`);
 });
+
+test("a dry run over HTTP is itself audited (one entry, flagged dryRun) yet stores nothing, and a commit appends another", async () => {
+  const count = async () => (await api(`/api/ontology/audit?q=${encodeURIComponent(JSON.stringify({ limit: 1000 }))}`)).body.entries.length;
+  await post("/api/ontology/objects/Mind", { object: { id: "mdry", name: "Dry Mind", status: "active" } });
+  const args = { mindId: "mdry", goalId: "gdry1", title: "Dry run goal" };
+  const before = await count();
+  const dry = await post("/api/ontology/tools/call", { name: "ontology.action.set_goal", arguments: args, dryRun: true });
+  assert.equal(dry.body.outcome, "dry_run");
+  assert.equal(await count(), before + 1);
+  assert.equal((await api("/api/ontology/objects/Goal/gdry1")).status, 404);
+  const real = await post("/api/ontology/tools/call", { name: "ontology.action.set_goal", arguments: args });
+  assert.equal(real.body.outcome, "committed");
+  assert.equal(await count(), before + 2);
+  assert.notEqual((await api("/api/ontology/audit")).body.verify.ok, false);
+});
