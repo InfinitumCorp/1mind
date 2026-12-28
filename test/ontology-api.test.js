@@ -394,3 +394,22 @@ test("memoryRecall metric over HTTP moves exactly when a Memory is recalled, and
   assert.ok(after.body.value > 0 && after.body.value <= 1, `value ${after.body.value}`);
   assert.equal((await api("/api/ontology/audit")).body.verify.ok, true);
 });
+
+test("link writes over HTTP reject unknown link types, missing endpoints and dangling keys with 4xx and create no link", async () => {
+  await post("/api/ontology/objects/Mind", { object: { id: "ml-mind", name: "Link mind", status: "active" } });
+  await post("/api/ontology/objects/Memory", { object: { id: "ml-mem", content: "c", kind: "fact", importance: 1, recalledCount: 0 } });
+  const bad = [
+    ["/api/ontology/links/NoSuchLink", { from: "ml-mind", to: "ml-mem" }],
+    ["/api/ontology/links/Mind_has_Memory", { from: "ml-mind" }],
+    ["/api/ontology/links/Mind_has_Memory", { from: "ml-mind", to: "does-not-exist" }],
+    ["/api/ontology/links/Mind_has_Memory", { from: "does-not-exist", to: "ml-mem" }],
+  ];
+  for (const [p, body] of bad) {
+    const r = await post(p, body);
+    assert.ok(r.status >= 400 && r.status < 500, `status ${r.status} for ${JSON.stringify(body)}`);
+  }
+  const n = await post("/api/ontology/traverse/Mind/ml-mind", { linkType: "Mind_has_Memory" });
+  assert.equal(n.status, 200, JSON.stringify(n.body));
+  assert.ok(!JSON.stringify(n.body).includes("ml-mem"), "no link must exist after rejected writes");
+  assert.equal((await api("/api/ontology/audit")).body.verify.ok, true);
+});
