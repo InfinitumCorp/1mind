@@ -337,3 +337,12 @@ test("consolidate_memory over HTTP: low importance refused, dry run is inert, co
   assert.equal((await api("/api/ontology/objects/Memory/mem-hi")).body.data.summary, "final");
   assert.equal((await api("/api/ontology/audit")).body.verify.ok, true);
 });
+
+test("set_goal over HTTP refuses a paused Mind, creates no Goal, and keeps the audit chain verifiable", async () => {
+  await post("/api/ontology/objects/Mind", { object: { id: "m-paused", name: "Idle", status: "paused" } });
+  const r = await post("/api/ontology/actions/set_goal", { params: { mindId: "m-paused", goalId: "g-paused", title: "Nope" } });
+  assert.ok(r.status >= 400 && r.status < 500, `status ${r.status}`);
+  assert.equal((await api("/api/ontology/objects/Goal/g-paused")).status, 404);
+  assert.equal((await api("/api/ontology/objects/Mind/m-paused")).body.data.lastGoalSetAt, undefined);
+  assert.equal((await api("/api/ontology/audit")).body.verify.ok, true);
+});
