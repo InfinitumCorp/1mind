@@ -521,3 +521,13 @@ test("a dry run over HTTP is itself audited (one entry, flagged dryRun) yet stor
   assert.equal(await count(), before + 2);
   assert.notEqual((await api("/api/ontology/audit")).body.verify.ok, false);
 });
+
+test("deprecate with a malformed body (string, missing field) is 4xx and records no history entry", async () => {
+  const hist = async () => (await api("/api/ontology/history")).body.history.length;
+  const before = await hist();
+  for (const body of [{ deprecated: "yes" }, {}, { deprecated: 5 }]) {
+    const r = await post("/api/ontology/deprecate/objectType/Tool", body);
+    assert.ok(r.status >= 400 && r.status < 500, `body ${JSON.stringify(body)} -> ${r.status}`);
+  }
+  assert.equal(await hist(), before);
+});
