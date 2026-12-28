@@ -314,3 +314,26 @@ test("complete_task over HTTP: blocked is refused, todo completes once, re-compl
   assert.equal((await api("/api/ontology/objects/Task/t-ok")).body.data.outcome, "shipped");
   assert.equal((await api("/api/ontology/audit")).body.verify.ok, true);
 });
+
+test("consolidate_memory over HTTP: low importance refused, dry run is inert, commit once, repeat denied, audit chain verifies", async () => {
+  await post("/api/ontology/objects/Memory", { object: { id: "mem-low", content: "trivia", kind: "fact", importance: 1 } });
+  await post("/api/ontology/objects/Memory", { object: { id: "mem-hi", content: "important fact", kind: "fact", importance: 3 } });
+  const low = await post("/api/ontology/actions/consolidate_memory", { params: { memoryId: "mem-low", summary: "s" } });
+  assert.ok(low.status >= 400 && low.status < 500, `status ${low.status}`);
+  assert.ok(!(await api("/api/ontology/objects/Memory/mem-low")).body.data.consolidated);
+
+  const dry = await post("/api/ontology/actions/consolidate_memory", { params: { memoryId: "mem-hi", summary: "dry" }, dryRun: true });
+  assert.ok(dry.status < 300, JSON.stringify(dry.body));
+  assert.ok(!(await api("/api/ontology/objects/Memory/mem-hi")).body.data.consolidated);
+
+  const ok = await post("/api/ontology/actions/consolidate_memory", { params: { memoryId: "mem-hi", summary: "final" } });
+  assert.equal(ok.body.outcome, "committed", JSON.stringify(ok.body));
+  const m = (await api("/api/ontology/objects/Memory/mem-hi")).body.data;
+  assert.equal(m.consolidated, true);
+  assert.equal(m.summary, "final");
+
+  const again = await post("/api/ontology/actions/consolidate_memory", { params: { memoryId: "mem-hi", summary: "again" } });
+  assert.ok(again.status >= 400 && again.status < 500, `status ${again.status}`);
+  assert.equal((await api("/api/ontology/objects/Memory/mem-hi")).body.data.summary, "final");
+  assert.equal((await api("/api/ontology/audit")).body.verify.ok, true);
+});
