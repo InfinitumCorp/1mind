@@ -283,3 +283,16 @@ test("search rejects a limit above maxLimit", () => {
   const { q } = setup();
   throwsCode(() => q.search("Goal", { limit: QUERY_LIMITS.maxLimit + 1 }), "invalid_query");
 });
+
+test("traverse and paths reject maxDepth and limit outside the documented bounds", () => {
+  const { q } = setup();
+  for (const bad of [0, QUERY_LIMITS.maxDepth + 1, 1.5, "2", -1]) {
+    throwsCode(() => q.traverse("Mind", "ada", { maxDepth: bad }), "invalid_query");
+  }
+  for (const bad of [0, QUERY_LIMITS.maxLimit + 1, 2.5]) {
+    throwsCode(() => q.traverse("Mind", "ada", { limit: bad }), "invalid_query");
+  }
+  assert.ok(q.traverse("Mind", "ada", { maxDepth: QUERY_LIMITS.maxDepth }).nodes.length > 0);
+  assert.equal(q.traverse("Mind", "ada", { limit: 1 }).nodes.length, 1);
+  assert.equal(q.traverse("Mind", "ada", { limit: 1 }).truncated, true);
+});
