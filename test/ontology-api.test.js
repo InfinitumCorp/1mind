@@ -549,3 +549,15 @@ test("an ontology write without the x-1mind CSRF header never creates data, even
   assert.ok(r.status >= 400 && r.status < 500, `status ${r.status}`);
   assert.equal((await api(`/api/ontology/objects/Goal/${key}`)).status, 404);
 });
+
+test("paths and traverse reject out-of-range maxPaths and non-integer or zero depth over HTTP", async () => {
+  const from = { objectType: "Mind", key: "m1" };
+  const to = { objectType: "Goal", key: "g1" };
+  for (const bad of [{ maxPaths: 101 }, { maxPaths: 0 }, { maxDepth: 0 }, { maxDepth: 1.5 }, { maxDepth: "2" }]) {
+    assert.equal((await post("/api/ontology/paths", { from, to, ...bad })).status, 400, JSON.stringify(bad));
+  }
+  for (const bad of [{ maxDepth: 0 }, { maxDepth: 1.5 }, { maxDepth: "2" }, { limit: 1001 }]) {
+    assert.equal((await post("/api/ontology/traverse/Mind/m1", bad)).status, 400, JSON.stringify(bad));
+  }
+  assert.equal((await post("/api/ontology/paths", { from, to, maxPaths: 1, maxDepth: 6 })).status, 200);
+});
