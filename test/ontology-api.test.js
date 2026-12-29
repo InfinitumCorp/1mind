@@ -624,3 +624,10 @@ test("set_goal with a title over the 200-char limit is 4xx, stores no Goal and l
   assert.equal((await api("/api/ontology/objects/Goal/g-long")).status, 404);
   assert.equal((await api("/api/ontology/audit")).body.verify.ok, true);
 });
+
+test("set_goal for a Mind that does not exist is 4xx, stores no Goal and leaves the audit chain verifiable", async () => {
+  const r = await post("/api/ontology/actions/set_goal", { params: { mindId: "m-ghost", goalId: "g-ghost", title: "Ghost goal" } });
+  assert.ok(r.status >= 400 && r.status < 500, `got ${r.status}`);
+  assert.equal((await api("/api/ontology/objects/Goal/g-ghost")).status, 404);
+  assert.equal((await api("/api/ontology/audit")).body.verify.ok, true);
+});
