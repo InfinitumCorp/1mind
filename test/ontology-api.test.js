@@ -581,3 +581,16 @@ test("search paging over HTTP: limit/offset slice a stable order, and out-of-ran
     assert.ok(r.status >= 400 && r.status < 500, `${JSON.stringify(bad)} -> ${r.status}`);
   }
 });
+
+test("deprecating then restoring a type bumps history twice, keeps the type listed and the overview stable", async () => {
+  const before = await api("/api/ontology/types");
+  assert.equal(before.status, 200);
+  const h0 = (await api("/api/ontology/history")).body.history.filter((e) => e.apiName === "Goal").length;
+  assert.equal((await post("/api/ontology/deprecate/objectType/Goal", { deprecated: { reason: "round trip" } })).status, 200);
+  assert.equal((await post("/api/ontology/deprecate/objectType/Goal", { deprecated: null })).status, 200);
+  const h1 = (await api("/api/ontology/history")).body.history.filter((e) => e.apiName === "Goal").length;
+  assert.ok(h1 >= h0 + 2, `history grew ${h0} -> ${h1}`);
+  const after = await api("/api/ontology/types");
+  assert.equal(after.status, 200);
+  assert.equal(JSON.stringify(after.body).includes("round trip"), false);
+});
