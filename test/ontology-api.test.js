@@ -616,3 +616,11 @@ test("an oversized JSON body on an ontology action is rejected 4xx, never 5xx, a
   assert.ok(status === "closed" || (status >= 400 && status < 500), `got ${status}`);
   assert.equal((await api("/api/ontology")).status, 200);
 });
+
+test("set_goal with a title over the 200-char limit is 4xx, stores no Goal and leaves the audit chain verifiable", async () => {
+  await post("/api/ontology/objects/Mind", { object: { id: "m-long", name: "Long", status: "active" } });
+  const r = await post("/api/ontology/actions/set_goal", { params: { mindId: "m-long", goalId: "g-long", title: "x".repeat(201) } });
+  assert.ok(r.status >= 400 && r.status < 500, `got ${r.status}`);
+  assert.equal((await api("/api/ontology/objects/Goal/g-long")).status, 404);
+  assert.equal((await api("/api/ontology/audit")).body.verify.ok, true);
+});
