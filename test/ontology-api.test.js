@@ -542,3 +542,10 @@ test("lineage routes reject malformed, non-object and oversized ?q= options with
   }
   assert.equal((await api(`/api/ontology/lineage/impact/${ref}?q=${encodeURIComponent("{}")}`)).status, 200);
 });
+
+test("an ontology write without the x-1mind CSRF header never creates data, even with a valid session", async () => {
+  const key = `csrf-${Date.now()}`;
+  const r = await fetch(base + "/api/ontology/actions/set_goal", { method: "POST", redirect: "manual", headers: { cookie: cookie() }, body: JSON.stringify({ params: { goalId: key } }) });
+  assert.ok(r.status >= 400 && r.status < 500, `status ${r.status}`);
+  assert.equal((await api(`/api/ontology/objects/Goal/${key}`)).status, 404);
+});
