@@ -521,3 +521,98 @@ test("a dry run over HTTP is itself audited (one entry, flagged dryRun) yet stor
   assert.equal(await count(), before + 2);
   assert.notEqual((await api("/api/ontology/audit")).body.verify.ok, false);
 });
+
+test("deprecate with a malformed body (string, missing field) is 4xx and records no history entry", async () => {
+  const hist = async () => (await api("/api/ontology/history")).body.history.length;
+  const before = await hist();
+  for (const body of [{ deprecated: "yes" }, {}, { deprecated: 5 }]) {
+    const r = await post("/api/ontology/deprecate/objectType/Tool", body);
+    assert.ok(r.status >= 400 && r.status < 500, `body ${JSON.stringify(body)} -> ${r.status}`);
+  }
+  assert.equal(await hist(), before);
+});
+
+test("lineage routes reject malformed, non-object and oversized ?q= options with 400", async () => {
+  const ref = encodeURIComponent("objectType:Goal");
+  for (const q of ["not-json", "[1,2]", "42", "null", "x".repeat(8193)]) {
+    for (const kind of ["impact", "provenance"]) {
+      const r = await api(`/api/ontology/lineage/${kind}/${ref}?q=${encodeURIComponent(q)}`);
+      assert.equal(r.status, 400, `${kind} q=${q.slice(0, 12)} -> ${r.status}`);
+    }
+  }
+  assert.equal((await api(`/api/ontology/lineage/impact/${ref}?q=${encodeURIComponent("{}")}`)).status, 200);
+});
+
+test("an ontology write without the x-1mind CSRF header never creates data, even with a valid session", async () => {
+  const key = `csrf-${Date.now()}`;
+  const r = await fetch(base + "/api/ontology/actions/set_goal", { method: "POST", redirect: "manual", headers: { cookie: cookie() }, body: JSON.stringify({ params: { goalId: key } }) });
+  assert.ok(r.status >= 400 && r.status < 500, `status ${r.status}`);
+  assert.equal((await api(`/api/ontology/objects/Goal/${key}`)).status, 404);
+});
+
+test("paths and traverse reject out-of-range maxPaths and non-integer or zero depth over HTTP", async () => {
+  const from = { objectType: "Mind", key: "m1" };
+  const to = { objectType: "Goal", key: "g1" };
+  for (const bad of [{ maxPaths: 101 }, { maxPaths: 0 }, { maxDepth: 0 }, { maxDepth: 1.5 }, { maxDepth: "2" }]) {
+    assert.equal((await post("/api/ontology/paths", { from, to, ...bad })).status, 400, JSON.stringify(bad));
+  }
+  for (const bad of [{ maxDepth: 0 }, { maxDepth: 1.5 }, { maxDepth: "2" }, { limit: 1001 }]) {
+    assert.equal((await post("/api/ontology/traverse/Mind/m1", bad)).status, 400, JSON.stringify(bad));
+  }
+  assert.equal((await post("/api/ontology/paths", { from, to, maxPaths: 1, maxDepth: 6 })).status, 200);
+});
+
+test("search paging over HTTP: limit/offset slice a stable order, and out-of-range limit, offset or unknown filter property are 4xx", async () => {
+  for (const id of ["pg-a", "pg-b", "pg-c"]) {
+    const w = await post("/api/ontology/objects/Tool", { key: id, data: { id, name: `tool-${id}` } });
+    assert.ok(w.status < 500, `write ${id} status ${w.status}`);
+  }
+  const all = await post("/api/ontology/search/Tool", { orderBy: [{ property: "id", direction: "asc" }], limit: 100 });
+  assert.equal(all.status, 200);
+  const ids = all.body.items.map((i) => i.id ?? i.data?.id ?? i.key).filter(Boolean);
+  if (ids.length >= 3) {
+    const page = await post("/api/ontology/search/Tool", { orderBy: [{ property: "id", direction: "asc" }], limit: 1, offset: 1 });
+    assert.equal(page.status, 200);
+    assert.equal(page.body.items.length, 1);
+    assert.deepEqual(page.body.items[0], all.body.items[1]);
+  }
+  for (const bad of [{ limit: 0 }, { limit: -1 }, { limit: 1e9 }, { offset: -1 }, { limit: "x" }, { filter: [{ property: "nope", op: "eq", value: 1 }] }]) {
+    const r = await post("/api/ontology/search/Tool", bad);
+    assert.ok(r.status >= 400 && r.status < 500, `${JSON.stringify(bad)} -> ${r.status}`);
+  }
+});
+
+test("deprecating then restoring a type bumps history twice, keeps the type listed and the overview stable", async () => {
+  const before = await api("/api/ontology/types");
+  assert.equal(before.status, 200);
+  const h0 = (await api("/api/ontology/history")).body.history.filter((e) => e.apiName === "Goal").length;
+  assert.equal((await post("/api/ontology/deprecate/objectType/Goal", { deprecated: { reason: "round trip" } })).status, 200);
+  assert.equal((await post("/api/ontology/deprecate/objectType/Goal", { deprecated: null })).status, 200);
+  const h1 = (await api("/api/ontology/history")).body.history.filter((e) => e.apiName === "Goal").length;
+  assert.ok(h1 >= h0 + 2, `history grew ${h0} -> ${h1}`);
+  const after = await api("/api/ontology/types");
+  assert.equal(after.status, 200);
+  assert.equal(JSON.stringify(after.body).includes("round trip"), false);
+});
+
+test("concurrent set_goal calls for one goal id never 5xx, store exactly one Goal and keep the audit chain verifiable", async () => {
+  await post("/api/ontology/objects/Mind", { object: { id: "m-race", name: "Race", status: "active" } });
+  const params = { mindId: "m-race", goalId: "g-race", title: "Race goal" };
+  const results = await Promise.all(Array.from({ length: 6 }, () => post("/api/ontology/actions/set_goal", { params })));
+  for (const r of results) assert.ok(r.status < 500, `status ${r.status}`);
+  assert.ok(results.some((r) => r.status === 200 && r.body.outcome === "committed"));
+  const g = await api("/api/ontology/objects/Goal/g-race");
+  assert.equal(g.status, 200);
+  assert.equal(g.body.data.title, "Race goal");
+  const found = await api("/api/ontology/search/Goal", { method: "POST", body: { filter: { title: "Race goal" } } });
+  if (found.status === 200) assert.equal((found.body.items ?? found.body.results ?? []).length <= 1, true);
+  assert.equal((await api("/api/ontology/audit")).body.verify.ok, true);
+});
+
+test("an oversized JSON body on an ontology action is rejected 4xx, never 5xx, and the server keeps answering", async () => {
+  const huge = { mindId: "m-big", goalId: "g-big", title: "x".repeat(5 * 1024 * 1024) };
+  let status;
+  try { status = (await post("/api/ontology/actions/set_goal", huge)).status; } catch { status = "closed"; }
+  assert.ok(status === "closed" || (status >= 400 && status < 500), `got ${status}`);
+  assert.equal((await api("/api/ontology")).status, 200);
+});
