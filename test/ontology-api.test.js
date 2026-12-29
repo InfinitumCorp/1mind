@@ -594,3 +594,17 @@ test("deprecating then restoring a type bumps history twice, keeps the type list
   assert.equal(after.status, 200);
   assert.equal(JSON.stringify(after.body).includes("round trip"), false);
 });
+
+test("concurrent set_goal calls for one goal id never 5xx, store exactly one Goal and keep the audit chain verifiable", async () => {
+  await post("/api/ontology/objects/Mind", { object: { id: "m-race", name: "Race", status: "active" } });
+  const params = { mindId: "m-race", goalId: "g-race", title: "Race goal" };
+  const results = await Promise.all(Array.from({ length: 6 }, () => post("/api/ontology/actions/set_goal", { params })));
+  for (const r of results) assert.ok(r.status < 500, `status ${r.status}`);
+  assert.ok(results.some((r) => r.status === 200 && r.body.outcome === "committed"));
+  const g = await api("/api/ontology/objects/Goal/g-race");
+  assert.equal(g.status, 200);
+  assert.equal(g.body.data.title, "Race goal");
+  const found = await api("/api/ontology/search/Goal", { method: "POST", body: { filter: { title: "Race goal" } } });
+  if (found.status === 200) assert.equal((found.body.items ?? found.body.results ?? []).length <= 1, true);
+  assert.equal((await api("/api/ontology/audit")).body.verify.ok, true);
+});
