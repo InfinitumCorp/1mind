@@ -561,3 +561,23 @@ test("paths and traverse reject out-of-range maxPaths and non-integer or zero de
   }
   assert.equal((await post("/api/ontology/paths", { from, to, maxPaths: 1, maxDepth: 6 })).status, 200);
 });
+
+test("search paging over HTTP: limit/offset slice a stable order, and out-of-range limit, offset or unknown filter property are 4xx", async () => {
+  for (const id of ["pg-a", "pg-b", "pg-c"]) {
+    const w = await post("/api/ontology/objects/Tool", { key: id, data: { id, name: `tool-${id}` } });
+    assert.ok(w.status < 500, `write ${id} status ${w.status}`);
+  }
+  const all = await post("/api/ontology/search/Tool", { orderBy: [{ property: "id", direction: "asc" }], limit: 100 });
+  assert.equal(all.status, 200);
+  const ids = all.body.items.map((i) => i.id ?? i.data?.id ?? i.key).filter(Boolean);
+  if (ids.length >= 3) {
+    const page = await post("/api/ontology/search/Tool", { orderBy: [{ property: "id", direction: "asc" }], limit: 1, offset: 1 });
+    assert.equal(page.status, 200);
+    assert.equal(page.body.items.length, 1);
+    assert.deepEqual(page.body.items[0], all.body.items[1]);
+  }
+  for (const bad of [{ limit: 0 }, { limit: -1 }, { limit: 1e9 }, { offset: -1 }, { limit: "x" }, { filter: [{ property: "nope", op: "eq", value: 1 }] }]) {
+    const r = await post("/api/ontology/search/Tool", bad);
+    assert.ok(r.status >= 400 && r.status < 500, `${JSON.stringify(bad)} -> ${r.status}`);
+  }
+});
