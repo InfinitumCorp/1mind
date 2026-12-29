@@ -608,3 +608,11 @@ test("concurrent set_goal calls for one goal id never 5xx, store exactly one Goa
   if (found.status === 200) assert.equal((found.body.items ?? found.body.results ?? []).length <= 1, true);
   assert.equal((await api("/api/ontology/audit")).body.verify.ok, true);
 });
+
+test("an oversized JSON body on an ontology action is rejected 4xx, never 5xx, and the server keeps answering", async () => {
+  const huge = { mindId: "m-big", goalId: "g-big", title: "x".repeat(5 * 1024 * 1024) };
+  let status;
+  try { status = (await post("/api/ontology/actions/set_goal", huge)).status; } catch { status = "closed"; }
+  assert.ok(status === "closed" || (status >= 400 && status < 500), `got ${status}`);
+  assert.equal((await api("/api/ontology")).status, 200);
+});
