@@ -94,9 +94,9 @@ Mail and Exchange share identical auth files, so one patch fits both.
 | Area | PRs | Decision |
 |---|---|---|
 | Shared shell and brand | infinitum-nexus #53, #6; aether #1; eidetic #1; odin #1; odin-daemon #1 | Rebase onto the white/black layout on `main`, or close as superseded |
-| Open-weight AI | infinitum-nexus #54; architect #4; cumulus-mail #7 | Rebase, since the strategy is OmniRoute first |
+| Open-weight AI | infinitum-nexus #54; conductor #4; cumulus-mail #7 | Rebase, since the strategy is OmniRoute first |
 | Labyrinth and Cumulus ID | infinitum-nexus #26, #35, #48 (mergeable, CI pending); eon #1; cumulus-exchange #3, #4 | Land #48 first, then rebase the rest onto it |
-| Architect rename | RULES #1; infinitum-nexus #60 | Rebase |
+| Conductor rename | RULES #1; infinitum-nexus #60 | Rebase |
 | FabriC++ Android | fabric #11 | Rebase; FABRIC build owns this |
 | Other | cumulus-exchange #14; cumulus-mail #4; infinitum-revenue #6 | Rebase |
 | SCALVS prototype | infinitum-corporation-site #2 | Mergeable, but no CI ran. Check it against the Cloudflare Workers build that is now live |

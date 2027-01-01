@@ -54,7 +54,7 @@
     { id: "cumulus-cloud", name: "Cumulus://Cloud", href: "https://drive.cumuluscloud.app" },
     { id: "cumulus-exchange", name: "Data Exchange", href: "https://exchange.cumuluscloud.app" },
     { id: "scalvs", name: "SCALVS.ai", href: "https://scalvs.app" },
-    { id: "architect", name: ":\\ARCHITECT\\", href: "https://rchtch.app" },
+    { id: "conductor", name: "/CNDCTR/", href: "https://rchtch.app" },
     { id: "metatron", name: "METATRON¹⁰⁰", href: "https://mttrn.app" },
     { id: "spectre", name: "+SPCTR", href: "https://spectre.infinitumcorporation.ai" },
     { id: "fabric", name: "FABRIC", href: "https://infinitumfabric.app" },

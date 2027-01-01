@@ -11,7 +11,7 @@ This file is maintained as a central progress log. Individual product statuses a
 ### Platform & AI
 - 1MIND: Internal command platform (this repo). Active.
 - Conjure: Intent → verified deliverable engine. Built-in.
-- :\ARCHITECT\ /CNDCTR/: Autonomous AI execution. Partial (deploy pending).
+- /CNDCTR/: Autonomous AI execution. Partial (deploy pending).
 - NEXUS (monorepo): Core monorepo. Active development.
 - RULES: Platform rules.
 - SCALVS.ai / METATRON¹⁰⁰: AI workforce. Scaffolded.
@@ -59,7 +59,7 @@ This file is maintained as a central progress log. Individual product statuses a
 - infinitum-corporation-site: 2026-11-08T13:16Z (**website — no changes**)
 - cumulus-exchange: 2026-11-08T13:16Z
 - infinitum-nexus: 2026-11-08T13:15Z
-- architect: 2026-11-08T13:16Z
+- conductor: 2026-11-08T13:16Z
 - eidetic: 2026-11-08T13:16Z
 - veil-vpn: 2026-11-08T13:16Z
 - aether: 2026-11-08T13:06Z
@@ -70,7 +70,7 @@ This file is maintained as a central progress log. Individual product statuses a
 
 ## Key Status from PRODUCT-DELIVERY.md (infinitum-nexus)
 
-Most core software products are Scaffolded or Partial. Foundation (Firmament, CID, Data Exchange) has Core logic or Partial. Hardware concepts are software-stubbed only. Next steps focus on typecheck, tests, deploy for Spectre, Architect, FIRM, VEIL, etc. No product claimed production-complete until deployed.
+Most core software products are Scaffolded or Partial. Foundation (Firmament, CID, Data Exchange) has Core logic or Partial. Hardware concepts are software-stubbed only. Next steps focus on typecheck, tests, deploy for Spectre, Conductor, FIRM, VEIL, etc. No product claimed production-complete until deployed.
 
 ## Notes
 - Website sources (infinitum-corporation-site, etc.) left untouched per instruction.
