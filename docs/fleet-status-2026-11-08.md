@@ -7,7 +7,7 @@ Builds ran on the Windows operator workstation (Node 26.13, pnpm 10.28, Python 3
 
 | Result | Count | Repos |
 |---|---|---|
-| Built | 14 | 1mind, architect, Conjure, eidetic, eon, firmament-launch, infinitum-corporation-site, infinitum-defense-site, infinitum-revenue, odin, scalvs-ai, veil-vpn, williamaaronturner-redesign, capital-chronicles |
+| Built | 14 | 1mind, conductor, Conjure, eidetic, eon, firmament-launch, infinitum-corporation-site, infinitum-defense-site, infinitum-revenue, odin, scalvs-ai, veil-vpn, williamaaronturner-redesign, capital-chronicles |
 | Nothing to build | 9 | aether, fabric, RULES, InfinitumCorp, scalvs-ai-metatron-bot, argus-military-reference, argus-odin-reference, ukraine-files-flyers, cos-workspace-backup |
 | Failed | 10 | see below |
 
@@ -38,7 +38,7 @@ Totals: 20 critical, 15 high, 21 medium, 12 low dependency findings; 35 low post
 - **Critical, 6 app-builder repos** (cumulus-exchange, cumulus-mail, odin-daemon, william-aaron-turner, vyral-london, prpgnd): `better-auth` 1.3.8-beta.3 to 1.7.6 is vulnerable; the authentication library in each app. Fix available: `npm i better-auth@latest`. The same six also carry `zod <4.6.6` (high).
 - **High, cumulus-mail:** additionally `joi` 18.0.0-18.3.0 and `mailauth` (fixes available).
 - **High, eidetic:** `zod` memory exhaustion on oversized constrained collections; patched in 4.6.6.
-- **High, architect:** npm audit flags `@anthropic-ai/sandbox-runtime` and `zod <4.6.6`, with no fix available upstream yet.
+- **High, conductor:** npm audit flags `@anthropic-ai/sandbox-runtime` and `zod <4.6.6`, with no fix available upstream yet.
 - **Low, all 35 repos:** default branch has no branch protection (force-push and direct pushes allowed).
 - **Secret sweep:** 2 hits, both judged false positives: a fixture password in `infinitum-nexus/apps/veil/test/vpn-background.test.js` and a string inside a downloaded source document in `cos-workspace-backup`. No live keys, private keys or committed `.env` files found.
 

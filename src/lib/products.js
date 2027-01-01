@@ -15,7 +15,8 @@ export const DIVISIONS = [
 export const PRODUCTS = {
   "1mind": { product: "1MIND", division: "platform", builtin: true },
   conjure: { product: "Conjure", division: "platform", builtin: true },
-  architect: { product: ":\\ARCHITECT\\\\ /CNDCTR/", division: "platform" },
+  conductor: { product: "/CNDCTR/", division: "platform" },
+  architect: { product: "/CNDCTR/", division: "platform" }, // legacy repo name
   "infinitum-nexus": { product: "NEXUS (monorepo)", division: "platform" },
   RULES: { product: "RULES", division: "platform" },
   "scalvs-ai-metatron-bot": { product: "SCALVS.ai / METATRON¹⁰⁰", division: "platform" },
